@@ -67,7 +67,7 @@ def test_release_digest_and_frozen_install_steps():
     for arch in ("x86_64","aarch64"):
         plan=build_plan("s-ui",dict(FACTS,ARCH=arch))
         assert plan["executable"] and len(plan["steps"])==5
-        assert plan["options"]=={"access_mode":"local"}
+        assert plan["options"]=={"access_mode":"local", "panel_port":2095}
         script="\n".join(x["script"] for x in plan["steps"])
         assert "https://github.com/alireza0/s-ui/releases/download/v1.6.6/" in script
         assert f"s-ui-linux-{ARTIFACTS[arch][0]}.tar.gz" in script
@@ -113,9 +113,9 @@ def test_fail_closed_if_not_verified_compatible(changed):
     assert plan["issues"]
 
 
-def test_sui_forbids_custom_arguments_or_unpinned_arch():
+def test_sui_forbids_reserved_port_or_unpinned_arch():
     with pytest.raises(ValueError):
-        build_plan("s-ui",FACTS,{"panel_port":3333})
+        build_plan("s-ui",FACTS,{"panel_port":2096})
     with pytest.raises(ValueError):
         steps("mips64")
     with pytest.raises(ValueError):
@@ -147,12 +147,12 @@ esac
         return "\n".join(f"LISTEN 0 128 {addr} 0.0.0.0:*" for addr in addresses)
     env={**os.environ, "PATH":str(bindir)+os.pathsep+os.environ.get("PATH",""),
          "MOCK_WEB":records(web), "MOCK_SUB":records(sub)}
-    run=subprocess.run(["bash","-se"],input="set -eu\n"+LOCAL_LISTENER_GUARD+"\nsui_local_listeners_only\n",
+    run=subprocess.run(["bash","-se"],input="set -eu\n"+LOCAL_LISTENER_GUARD+"\nsui_local_listeners_only 2095\n",
                        text=True,capture_output=True,env=env,timeout=5)
     assert (run.returncode==0) is accepted,run.stderr
     for script in (steps("x86_64")[-1]["script"], STATUS, ACCESS):
         assert "sui_local_listeners_only" in script
-        assert "2095 2096" in script
+        assert 'for port in "$panel_port" 2096' in script
 
 
 def test_readonly_status_parser_returns_no_credentials():

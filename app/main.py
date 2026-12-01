@@ -41,7 +41,7 @@ from .xui_existing import (status_script, parse_status, public_access_script, di
                            public_http_access_script, public_http_url)
 from .s_ui import (PORT as SUI_PORT, STATUS as SUI_STATUS_SCRIPT, access_script as sui_access_script,
                    parse_status as parse_sui_status, parse_access as parse_sui_access,
-                   latest_release as latest_sui_release)
+                   latest_release as latest_sui_release, validate_panel_port as validate_sui_port)
 from .sui_update import CHECK as SUI_UPDATE_CHECK, parse_check as parse_sui_update_check, version_key as sui_version_key
 from .dockge import (PORT as DOCKGE_PORT, STATUS as DOCKGE_STATUS_SCRIPT,
                      parse_status as parse_dockge_status, local_access as dockge_local_access)
@@ -69,7 +69,7 @@ async def native_codex_lifespan(_application: FastAPI):
         stop_native_codex()
 
 
-app = FastAPI(title="NetDeploy AI", version="0.3.55",
+app = FastAPI(title="NetDeploy AI", version="0.3.56",
               lifespan=native_codex_lifespan)
 LOCAL_AUTO_LOGIN = os.getenv("NETDEPLOY_LOCAL_AUTO_LOGIN", "0") == "1"
 
@@ -262,7 +262,7 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": "0.3.55", "security": "local-only"}
+    return {"ok": True, "version": "0.3.56", "security": "local-only"}
 
 
 @app.get("/api/local-session")
@@ -595,10 +595,10 @@ def sui_access(id: int):
         result = parse_sui_access(executor.run(host, sui_access_script(host), timeout=35), host)
     except (SSHError, ValueError) as exc:
         raise HTTPException(status_code=409, detail="无法安全读取 S-UI 初始凭据；请在 VPS 控制台检查安装记录") from exc
-    if result["access_mode"] != status["access_mode"] or (
+    if result["port"] != status["port"] or result["access_mode"] != status["access_mode"] or (
         result["access_mode"] == "https" and result.get("certificate_identity") != status.get("identity")
     ):
-        raise HTTPException(status_code=409, detail="S-UI 的 HTTPS 身份或监听在检查时发生变化，请刷新后重试")
+        raise HTTPException(status_code=409, detail="S-UI 的端口、HTTPS 身份或监听在检查时发生变化，请刷新后重试")
     return result
 
 
@@ -801,11 +801,12 @@ def deployment_preflight(host: dict, project: str) -> dict:
     if project == "hiddify":
         return executor.preflight(host, include_hiddify=True)
     facts = executor.preflight(host)
-    if project == "s-ui-update":
+    if project in {"s-ui-update", "s-ui-port"}:
         state = read_sui_update_state(host)
         if state is None or state["arch"] != facts.get("ARCH"):
             raise ValueError("仅支持已验证、由 NetDeploy 管理并正常运行的 S-UI")
-        return {**facts, "SUI_UPDATE_VERSION": state["version"], "SUI_UPDATE_MODE": state["mode"]}
+        return {**facts, "SUI_UPDATE_VERSION": state["version"], "SUI_UPDATE_MODE": state["mode"],
+                "SUI_PANEL_PORT": state["port"]}
     return facts
 
 
@@ -850,17 +851,21 @@ def create_deployment_plan(body: NewJob, *, expected_host: dict | None = None):
         if options["panel_port"] == host["port"]:
             raise HTTPException(status_code=422, detail="面板端口不能与 VPS SSH 端口相同")
     elif body.project == "s-ui":
-        if body.panel_port is not None or body.source_job_id:
-            raise HTTPException(status_code=422, detail="S-UI 使用固定管理端口 2095，初次安装不能提供原任务编号")
-        if host["port"] == SUI_PORT:
-            raise HTTPException(status_code=422, detail="S-UI 管理端口 2095 与 SSH 端口相同，请先检查 VPS")
+        if body.source_job_id:
+            raise HTTPException(status_code=422, detail="S-UI 初次安装不能提供原任务编号")
+        try:
+            panel_port = validate_sui_port(body.panel_port if body.panel_port is not None else SUI_PORT)
+        except ValueError as exc:
+            raise HTTPException(422, detail=str(exc)) from exc
+        if host["port"] == panel_port:
+            raise HTTPException(status_code=422, detail="S-UI 管理端口不能与 VPS SSH 端口相同")
         if host["facts"].get("SUI_PRESENT") != "no":
             raise HTTPException(status_code=409, detail="S-UI 已安装或冲突检查不完整，请先查看现有面板；禁止覆盖重装")
         # Pure IPv6 VPS must not inherit legacy IPv4-only HTTPS defaults.
         access_mode = body.access_mode or ("local" if is_ipv6_ssh(host["hostname"]) else "https")
         if access_mode not in {"https", "local", "npm"}:
             raise HTTPException(status_code=422, detail="S-UI 不支持该证书配置模式")
-        options = {"access_mode": access_mode}
+        options = {"access_mode": access_mode, "panel_port": panel_port}
         if access_mode == "https":
             options.update(tls_options(host))
     elif body.project == "s-ui-update":
@@ -870,7 +875,21 @@ def create_deployment_plan(body: NewJob, *, expected_host: dict | None = None):
         latest = resolve_sui_release(facts["ARCH"])
         if sui_version_key(latest["version"]) <= sui_version_key(installed):
             raise HTTPException(409, detail="S-UI 当前已经是最新正式版")
-        options = {"installed_version": installed, "access_mode": facts["SUI_UPDATE_MODE"], "sui_release": latest}
+        options = {"installed_version": installed, "access_mode": facts["SUI_UPDATE_MODE"],
+                   "panel_port": facts["SUI_PANEL_PORT"], "sui_release": latest}
+    elif body.project == "s-ui-port":
+        if body.access_mode is not None or body.source_job_id is not None:
+            raise HTTPException(422, detail="S-UI 管理端口变更只接受目标端口")
+        try:
+            target = validate_sui_port(body.panel_port)
+        except ValueError as exc:
+            raise HTTPException(422, detail=str(exc)) from exc
+        previous = facts["SUI_PANEL_PORT"]
+        if target == host["port"]:
+            raise HTTPException(422, detail="S-UI 管理端口不能与 VPS SSH 端口相同")
+        if target == previous:
+            raise HTTPException(422, detail=f"S-UI 当前已经使用端口 {previous}")
+        options = {"panel_port": target, "previous_port": previous, "access_mode": facts["SUI_UPDATE_MODE"]}
     elif body.project == "s-ui-https":
         if body.panel_port is not None or body.access_mode:
             raise HTTPException(status_code=422, detail="已安装 S-UI HTTPS 续接不允许覆盖端口或访问模式")
@@ -886,7 +905,7 @@ def create_deployment_plan(body: NewJob, *, expected_host: dict | None = None):
         if (not existing["installed"] or not existing["managed"] or existing["service"] != "active"
                 or existing["access_mode"] != "local"):
             raise HTTPException(status_code=409, detail="只允许对已验证且本机监听的 S-UI 继续配置 HTTPS；不会覆盖未知设置")
-        options = {**tls_options(host)}
+        options = {**tls_options(host), "panel_port": existing["port"]}
         if body.source_job_id:
             options["source_job_id"] = body.source_job_id
     elif body.project in {"dockge", "dockge-access"}:

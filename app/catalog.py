@@ -13,9 +13,11 @@ from typing import Any
 from .three_x_ui import DEFAULT_PORT, VERSION as XUI_VERSION, deployment_steps, validate_port
 from .xui_public_http import http_upgrade_steps
 from .https_upgrade import identify, https_steps, tls_family, is_ipv6_identity
-from .s_ui import steps as sui_steps, validate_release as validate_sui_release
+from .s_ui import (PORT as SUI_PORT, steps as sui_steps, validate_panel_port as validate_sui_port,
+                   validate_release as validate_sui_release)
 from .sui_https import https_steps as sui_https_steps
 from .sui_update import update_steps as sui_update_steps
+from .sui_port import change_steps as sui_port_steps
 from .dockge import VERSION as DOCKGE_VERSION, steps as dockge_steps, reconfigure_steps as dockge_reconfigure_steps, validate_port as dockge_validate_port
 from .docker_runtime import setup_mode as docker_setup_mode, extra_steps as docker_extra_steps
 from .hiddify import BLOCKERS as HIDDIFY_BLOCKERS, steps as hiddify_steps
@@ -49,14 +51,14 @@ CATALOG = {
         "docs": "https://github.com/alireza0/s-ui",
         "summary": "固定发行包与随机管理凭据，可自动申请 IP/域名证书，或选择 NPM 反向代理提供 HTTPS。",
         "requires": ["Debian/Ubuntu root VPS", "x86_64/arm64", "systemd、ss、Python3 SQLite",
-                     "2095/2096 端口未占用", "无已有 S-UI 安装", "HTTPS 需要公网 TCP 80 及云防火墙允许管理端口"],
+                     "管理端口与订阅端口 2096 未占用", "无已有 S-UI 安装", "HTTPS 需要公网 TCP 80 及云防火墙允许管理端口"],
     },
     "s-ui-https": {
         "name": "S-UI HTTPS 直连", "subtitle": "为已有 S-UI 面板配置公网 IP/域名证书",
         "category": "HTTPS", "icon": "lock", "deployment": "install", "internal": True,
         "risk": "高", "docs": "https://github.com/alireza0/s-ui",
         "summary": "只升级已安装的受管理 S-UI HTTPS，不覆盖软件或更改订阅端口。",
-        "requires": ["受管理且本机监听的 S-UI", "公网 IPv4/域名", "TCP 80 ACME 入站", "Certbot 自动续期", "云安全组 TCP 2095"],
+        "requires": ["受管理且本机监听的 S-UI", "公网 IP/域名", "TCP 80 ACME 入站", "Certbot 自动续期", "云安全组允许管理端口"],
     },
     "s-ui-update": {
         "name": "S-UI 版本更新", "subtitle": "备份并原位升级已安装的 S-UI",
@@ -64,6 +66,13 @@ CATALOG = {
         "risk": "高", "docs": "https://github.com/alireza0/s-ui/releases",
         "summary": "备份原二进制和数据库，用已校验的新版本迁移并验证原访问入口。",
         "requires": ["由 NetDeploy 管理且正在运行的 S-UI", "Debian/Ubuntu、root、systemd", "可访问 GitHub Releases"],
+    },
+    "s-ui-port": {
+        "name": "S-UI 管理端口", "subtitle": "调整已安装面板的管理端口",
+        "category": "面板", "icon": "settings", "deployment": "install",
+        "internal": True, "risk": "高", "docs": "https://slobys.github.io/netdeploy-ai/deployments.html",
+        "summary": "备份配置后切换管理端口，验证失败时尝试恢复原端口。",
+        "requires": ["正在运行、由 NetDeploy 管理的 S-UI", "目标 TCP 端口空闲"],
     },
     "sing-box": {
         "name": "sing-box", "subtitle": "通用网络代理内核", "category": "核心",
@@ -244,7 +253,7 @@ def compatibility(project: str, facts: dict[str, Any], options: dict | None = No
         expected = "yes" if project in {"3x-ui-https", "3x-ui-http"} else "no"
         if facts.get("XUI_PRESENT") != expected:
             issues.append("管理端监听变更要求已安装 x-ui，且已完成冲突检测" if project in {"3x-ui-https", "3x-ui-http"} else "已存在 x-ui 安装，或尚未完成新版 x-ui 冲突检测；禁止覆盖")
-    if project in {"s-ui", "s-ui-https", "s-ui-update"}:
+    if project in {"s-ui", "s-ui-https", "s-ui-update", "s-ui-port"}:
         if os_id not in {"debian", "ubuntu"}:
             issues.append("S-UI 自动安装目前仅对 Debian/Ubuntu 开放")
         if arch not in {"x86_64", "aarch64", "arm64"}:
@@ -256,8 +265,14 @@ def compatibility(project: str, facts: dict[str, Any], options: dict | None = No
         if project == "s-ui-update" and options and (
             facts.get("SUI_UPDATE_VERSION") != options.get("installed_version")
             or facts.get("SUI_UPDATE_MODE") != options.get("access_mode")
+            or facts.get("SUI_PANEL_PORT", SUI_PORT) != options.get("panel_port", SUI_PORT)
         ):
-            issues.append("S-UI 当前版本或访问方式已经变化，请重新检查更新")
+            issues.append("S-UI 当前版本、端口或访问方式已经变化，请重新检查更新")
+        if project == "s-ui-port" and options and (
+            facts.get("SUI_PANEL_PORT") != options["previous_port"]
+            or facts.get("SUI_UPDATE_MODE") != options["access_mode"]
+        ):
+            issues.append("S-UI 当前端口或访问方式已经变化，请重新生成方案")
     if project == "sing-box" and os_id not in {"debian", "ubuntu"}:
         issues.append("自动安装 sing-box 暂仅覆盖 Debian/Ubuntu APT 环境")
     if project == "wg-easy":
@@ -380,13 +395,22 @@ def build_plan(project: str, facts: dict[str, Any], options: dict | None = None)
             raise ValueError("HTTP 公网升级仅允许填写已核验的面板端口")
         options = {"panel_port": validate_port(options["panel_port"])}
     elif project == "s-ui-update":
-        if set(options) != {"installed_version", "access_mode", "sui_release"}:
+        if set(options) - {"panel_port"} != {"installed_version", "access_mode", "sui_release"}:
             raise ValueError("S-UI 更新方案参数不完整")
+        options["panel_port"] = validate_sui_port(options.get("panel_port", SUI_PORT))
         options["sui_release"] = validate_sui_release(options["sui_release"])
+    elif project == "s-ui-port":
+        if set(options) != {"previous_port", "panel_port", "access_mode"}:
+            raise ValueError("S-UI 端口变更方案参数不完整")
+        old = validate_sui_port(options["previous_port"])
+        target = validate_sui_port(options["panel_port"])
+        if old == target or options["access_mode"] not in {"local", "https"}:
+            raise ValueError("S-UI 需要不同的目标端口及已核验的访问方式")
     elif project in {"s-ui", "s-ui-https"}:
         release = None
         if project == "s-ui" and "sui_release" in options:
             release = validate_sui_release(options.pop("sui_release"))
+        panel_port = validate_sui_port(options.pop("panel_port", SUI_PORT))
         allowed = {"access_mode", "tls_identity", "certificate_type", "ssh_ipv4", "ssh_ipv6"}
         if project == "s-ui-https":
             allowed.discard("access_mode")
@@ -421,6 +445,7 @@ def build_plan(project: str, facts: dict[str, Any], options: dict | None = None)
             options = normalized
         if release is not None:
             options["sui_release"] = release
+        options["panel_port"] = panel_port
     elif project in {"dockge", "dockge-access"}:
         allowed = {"panel_port", "access_mode", "public_confirmed"}
         if set(options) - allowed:
@@ -469,13 +494,16 @@ def build_plan(project: str, facts: dict[str, Any], options: dict | None = None)
     elif runnable and project == "3x-ui-https":
         steps = https_steps(options["tls_identity"], options["panel_port"], options.get("ssh_ipv4"), options.get("ssh_ipv6"))
     elif runnable and project == "s-ui":
-        steps = sui_steps(str(facts.get("ARCH", "")), options.get("sui_release"))
+        steps = sui_steps(str(facts.get("ARCH", "")), options.get("sui_release"), options["panel_port"])
         if options.get("access_mode") == "https":
-            steps += sui_https_steps(options["tls_identity"], options.get("ssh_ipv4"), options.get("ssh_ipv6"))
+            steps += sui_https_steps(options["tls_identity"], options.get("ssh_ipv4"), options.get("ssh_ipv6"), options["panel_port"])
     elif runnable and project == "s-ui-https":
-        steps = sui_https_steps(options["tls_identity"], options.get("ssh_ipv4"), options.get("ssh_ipv6"))
+        steps = sui_https_steps(options["tls_identity"], options.get("ssh_ipv4"), options.get("ssh_ipv6"), options["panel_port"])
     elif runnable and project == "s-ui-update":
-        steps = sui_update_steps(facts["ARCH"], options["installed_version"], options["access_mode"], options["sui_release"])
+        steps = sui_update_steps(facts["ARCH"], options["installed_version"], options["access_mode"],
+                                 options["sui_release"], options["panel_port"])
+    elif runnable and project == "s-ui-port":
+        steps = sui_port_steps(options["previous_port"], options["panel_port"], options["access_mode"])
     elif runnable and project == "sing-box":
         steps = SINGBOX_STEPS
     elif runnable and project == "wg-easy":
@@ -503,16 +531,21 @@ def build_plan(project: str, facts: dict[str, Any], options: dict | None = None)
             "s-ui": [
                 "从官方 GitHub Releases 下载方案中锁定的对应架构发行包，并按方案记录的 SHA-256 校验",
                 "首次初始化随机管理员账号、强密码和 Web 路径；敏感信息仅保存在 VPS 受权限保护的文件中，部署日志不输出密码",
-                "先保持管理 2095 与订阅 2096 都只监听 VPS 本机；HTTPS 通过后才将管理端口切到公网 2095/TCP，订阅 2096 始终不开放",
+                "管理端口与订阅 2096 初始仅监听 VPS 本机；HTTPS 通过后才将管理端口切到公网，订阅 2096 始终仅监听本机",
                 "HTTPS 模式按域名/公网 IPv4 自动申请证书：IP 使用独立 Certbot 5.8.0 虚拟环境与专用续期服务（不覆盖系统 Certbot），需公网 TCP 80 验证",
                 "证书签发或 HTTPS 验收失败时保留/恢复 S-UI 本机监听，不回退成公网明文 HTTP；云安全组需手动放行管理端口",
                 "不会覆盖已有 S-UI；如果失败可能留下需要人工检查的部分目录/服务，不应直接重复执行安装",
             ],
-            "s-ui-https": ["仅为已安装且本机运行的受管理 S-UI 签发 IP/域名证书，不重复下载或安装面板", "先验证公网 IPv4 / DNS A 与 TCP 80 可达；IP 证书自动使用独立 Certbot 5.8.0 + 续期定时器，域名使用系统 Certbot",  "HTTPS 配置或验证失败自动恢复 127.0.0.1:2095；订阅 2096 始终本机访问", "需要云厂商手动设置 TCP 2095 入站管理 IP 白名单"],
+            "s-ui-https": ["仅为已安装且本机运行的受管理 S-UI 签发 IP/域名证书，不重复下载或安装面板", "先验证公网 IPv4 / DNS A 与 TCP 80 可达；IP 证书自动使用独立 Certbot 5.8.0 + 续期定时器，域名使用系统 Certbot",  "HTTPS 配置或验证失败时恢复原本机管理地址；订阅 2096 始终本机访问", "需要云厂商手动设置管理端口的入站 IP 白名单"],
             "s-ui-update": [
                 "升级需要短暂停止 S-UI 服务，请避开正在使用的时段",
                 "先校验官方发行包，再迁移数据库副本并核对管理员和访问配置",
                 "通过原访问方式验收后保留原二进制和数据库的受保护备份。失败时尝试恢复，备份路径可在任务日志查看",
+            ],
+            "s-ui-port": [
+                "将短暂重启 S-UI。切换后使用新的管理地址，账号与证书沿用原配置",
+                "公网 HTTPS 请先在 VPS 防火墙和云安全组对管理 IP 放行目标 TCP 端口。使用 NPM 时请同步调整反代上游端口",
+                "通过 VPS 本机验证新地址后完成切换。验证失败时尝试恢复原端口",
             ],
             "sing-box": ["安装的是内核，不会自动配置对外监听或打开端口", "APT 仓库密钥来自官方 HTTPS 地址，初版尚未固定密钥指纹", "APT 变更不会自动回滚"],
             "dockge": [
@@ -568,7 +601,7 @@ def build_plan(project: str, facts: dict[str, Any], options: dict | None = None)
                 "续期依赖 TCP 80 持续可达，严禁关闭续期任务。"
             )
     if project in {"3x-ui", "s-ui"} and options.get("access_mode") == "npm":
-        upstream_port = options["panel_port"] if project == "3x-ui" else 2095
+        upstream_port = options["panel_port"]
         plan["npm_proxy"] = {
             "scheme": "http", "host": "127.0.0.1", "port": upstream_port,
             "network_mode": "host", "websockets": project == "3x-ui",

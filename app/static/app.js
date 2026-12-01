@@ -1,6 +1,6 @@
-/* NetDeploy AI v0.3.55 – no external JavaScript, no generated remote shell. */
+/* NetDeploy AI v0.3.56 – no external JavaScript, no generated remote shell. */
 const el = (s) => document.querySelector(s);
-const CLIENT_VERSION = '0.3.55';
+const CLIENT_VERSION = '0.3.56';
 const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const state = {token:sessionStorage.getItem('nd_token')||'', hosts:[], jobs:[], catalog:{}, capabilities:{secure_password_storage:false}, section:'dashboard', activeJob:null, hostPanel:null, pendingFingerprint:null, loading:false, lastSnapshot:null,versionMismatchShown:false,setupFlowId:null,setupFirewallStatus:'unknown',setupFirewallBusy:false,setupFailedFirewallRules:[]};
 
@@ -97,6 +97,9 @@ function chip(job){
 }
 const symbol={"3x-ui":"▣","3x-ui-https":"🔒","sing-box":"⬡","hysteria2":"ϟ","wg-easy":"◈","s-ui":"⬡","s-ui-https":"🔒","dockge":"▣","hiddify":"▣"};
 symbol['s-ui-update']=symbol['s-ui'];
+symbol['s-ui-port']=symbol['s-ui'];
+const SUI_DEFAULT_PORT=2095;
+const SUI_SUB_PORT=2096;
 // Single source of truth: public projects, excluding internal upgrade recipes.
 function catalogProjects(catalog){return Object.entries(catalog||{}).filter(([,project])=>project&&!project.internal);}
 const projectGrid=el('#project-grid');
@@ -690,8 +693,7 @@ async function createHostPlan(id,project,panelPort=null,absenceVerified=false,tl
  toast('正在检测 VPS 并生成部署计划…');
  try{
    const payload={host_id:id,project};
-   if(project==='3x-ui'){payload.panel_port=panelPort;payload.access_mode=tlsStrategy;}
-   if(project==='s-ui')payload.access_mode=tlsStrategy;
+   if(project==='3x-ui'||project==='s-ui'){payload.panel_port=panelPort;payload.access_mode=tlsStrategy;}
    const job=await api('/jobs',{method:'POST',body:JSON.stringify(payload)});
    state.activeJob=null;await loadAll(true);
    if(!state.jobs.some(j=>j.id===job.id))state.jobs.unshift(job);
@@ -804,6 +806,8 @@ async function showExistingSui(id,known=null){
      return;
    }
    const details=await api('/hosts/'+id+'/s-ui/access');
+   const port=Number(details.port);
+   const portAction=`<button type="button" class="text-action" data-action="sui-port" data-id="${id}" data-port="${port}" data-mode="${secure?'https':'local'}">修改管理端口</button>`;
    const row=(label,field,value,action)=>'<div class="xui-info-row"><label for="'+field+'">'+label+'</label>'+
      '<input id="'+field+'" readonly autocomplete="off" value="'+escapeHtml(value)+'"/>'+
      '<button type="button" class="btn subtle" data-action="'+action+'">复制</button></div>';
@@ -822,10 +826,11 @@ async function showExistingSui(id,known=null){
      ? '<button type="button" class="btn subtle" value="'+escapeHtml(paths.certificate)+'" data-action="copy-sui-cert-path">复制证书路径</button>'+
        '<button type="button" class="btn subtle" value="'+escapeHtml(paths.private_key)+'" data-action="copy-sui-key-path">复制私钥路径</button>'
      : '';
-   const accessNote=secure?
-     '<p class="xui-existing-meta">证书已验证：'+escapeHtml(details.certificate_identity)+' · 管理端口 2095/TCP · 订阅端口 2096 仅本机。公网访问还需确认云安全组入站。</p>':
-     (npmManaged?'<p class="xui-existing-meta">S-UI 已选择 NPM 统一 HTTPS：本机 HTTP 上游是 127.0.0.1:2095。NPM Docker 容器需使用 host 网络模式，不需要此面板申请证书或占用 TCP 80。</p>':'<p class="xui-existing-meta">管理端口 2095/TCP 目前仅 127.0.0.1 可访问；可继续签发 IP/域名证书，无需重新安装 S-UI。</p>');
-   const upgrade=local&&!npmManaged?'<button type="button" class="btn primary" data-action="sui-upgrade" data-id="'+id+'">继续完成 HTTPS →</button>':local?'<span class="xui-note">请在 NPM 中设置 Proxy Host：HTTP / 127.0.0.1 / 2095，并在 NPM 申请域名 SSL</span>':
+   const accessText=secure?
+     `证书已验证：${escapeHtml(details.certificate_identity)} · 管理端口 ${port}/TCP · 订阅端口 2096 仅本机。公网访问还需确认云安全组入站。`:
+     (npmManaged?`NPM 统一 HTTPS · 本机 HTTP 上游 127.0.0.1:${port}，NPM 容器需使用 host 网络。`:`管理端口 ${port}/TCP 仅监听 127.0.0.1，可继续配置 IP 或域名证书。`);
+   const accessNote=`<p class="xui-existing-meta">${accessText} ${portAction}</p>`;
+   const upgrade=local&&!npmManaged?'<button type="button" class="btn primary" data-action="sui-upgrade" data-id="'+id+'">继续完成 HTTPS →</button>':local?`<span class="xui-note">NPM 上游使用 HTTP / 127.0.0.1 / ${port}</span>`:
      '<a class="btn primary" href="'+escapeHtml(details.direct_url)+'" rel="noopener noreferrer" target="_blank">直接打开 HTTPS 面板 ↗</a>';
    dialog(modalHead('S-UI · 已安装面板')+
      '<section class="xui-existing"><div class="xui-existing-state"><span class="chip success">已安装 · 运行正常</span><span class="chip">'+
@@ -870,6 +875,36 @@ async function createSuiUpdatePlan(id){
  await loadAll(true);
  if(!state.jobs.some(item=>item.id===job.id))state.jobs.unshift(job);
  showJob(job.id);
+}
+function editSuiPort(id,currentPort,mode){
+ const host=state.hosts.find(item=>item.id===id);
+ if(!host)return;
+ const help=mode==='https'
+   ? '先在 VPS 防火墙和云安全组为管理 IP 放行新 TCP 端口。切换后用新地址打开 HTTPS 面板。'
+   : '切换后使用新端口连接 SSH 隧道。如使用反向代理，也请修改其上游端口。';
+ dialog(modalHead('修改 S-UI 管理端口')+`<form id="sui-port-form">
+   <div class="form-group"><label for="sui-new-port">管理端口</label>
+     <input id="sui-new-port" name="panel_port" type="number" min="1024" max="65535" value="${currentPort}" required/>
+     <p class="helptext">允许 1024–65535，避开 SSH 端口 ${escapeHtml(host.port)} 和订阅端口 2096。</p>
+   </div><div class="modal-tip">${help} 执行时会短暂重启 S-UI，验证失败时尝试恢复原端口。</div>
+   <div class="modal-actions"><button type="button" class="btn subtle" data-action="installed-sui" data-id="${id}">取消</button>
+     <button type="submit" class="btn primary">生成端口变更方案</button></div></form>`);
+ const form=el('#sui-port-form');
+ form.addEventListener('submit',async event=>{
+   event.preventDefault();
+   const panelPort=Number(new FormData(form).get('panel_port'));
+   if(!Number.isInteger(panelPort)||panelPort<1024||panelPort>65535||panelPort===SUI_SUB_PORT||panelPort===host.port||panelPort===currentPort){
+     toast('请填写不同于当前、SSH 和订阅端口的 1024–65535 整数',true);return;
+   }
+   const submit=form.querySelector('button[type="submit"]');submit.disabled=true;
+   try{
+     const job=await api('/jobs',{method:'POST',body:JSON.stringify({host_id:id,project:'s-ui-port',panel_port:panelPort})});
+     state.activeJob=null;await loadAll(true);
+     if(!state.jobs.some(item=>item.id===job.id))state.jobs.unshift(job);
+     showJob(job.id);
+   }catch(err){toast(err.message,true);}
+   finally{if(submit.isConnected)submit.disabled=false;}
+ });
 }
 async function suiUpgrade(id){
  const existing=state.jobs.find(j=>j.project==='s-ui-https'&&j.host_id===id&&
@@ -1435,7 +1470,7 @@ function chooseHost(project,selectedHostId=null){
  dialog(modalHead(`${p.deployment==='install'?'部署':'部署规划'} ${p.name}`)+`<form id="plan-form"><p class="helptext">选择目标 VPS，点击生成方案时会自动进行最新的只读环境检测，无需提前手动扫描。</p>
  <div class="form-group"><label>目标服务器</label><select name="host_id" id="plan-host-id" required>${state.hosts.map(h=>`<option value="${h.id}"${h.id===selectedHostId?' selected':''}>${escapeHtml(h.name)} (${escapeHtml(h.hostname)})</option>`).join('')}</select></div>
  ${project==='hiddify'?'<div class="modal-tip warning">仅选择独立的 Ubuntu VPS。Hiddify 会修改系统与防火墙，并使用 80 和 443 端口。</div>':''}
- ${project==='3x-ui'||project==='s-ui'?`${project==='3x-ui'?'<details><summary class="mini">高级设置（可选）：面板端口，默认 24443</summary><div class="form-group"><label>3X-UI 管理端口</label><input name="panel_port" type="number" min="1024" max="65535" value="24443" required/></div></details>':'<div class="modal-tip">S-UI 管理端口固定 2095/TCP；订阅 2096/TCP 始终仅本机监听，不直接开放公网。</div>'}
+ ${project==='3x-ui'||project==='s-ui'?`${project==='3x-ui'?'<details><summary class="mini">高级设置（可选）：面板端口，默认 24443</summary><div class="form-group"><label>3X-UI 管理端口</label><input name="panel_port" type="number" min="1024" max="65535" value="24443" required/></div></details>':`<div class="form-group"><label for="sui-install-port">S-UI 管理端口</label><input id="sui-install-port" name="panel_port" type="number" min="1024" max="65535" value="${SUI_DEFAULT_PORT}" required/><p class="helptext">订阅端口 2096 始终仅监听本机。</p></div>`}
  <div class="form-group"><label>面板 HTTPS 处理方式</label><select id="tls-strategy" name="tls_strategy"><option value="https">自动申请 SSL 证书（公网 IPv4 / IPv6）</option><option value="npm">不申请证书，交给 NPM 反向代理提供 HTTPS</option><option value="local">不申请证书，仅通过本机 SSH 隧道访问</option></select></div><div class="modal-tip" id="cert-strategy-note"><b id="cert-type-preview">证书类型自动识别中</b><p class="helptext" id="cert-strategy-help">自动申请证书需要 TCP 80 完成 ACME HTTP-01 验证。</p></div>`:''}
  ${project==='dockge'?`<div class="form-group"><label>Dockge Apps 宿主机端口（可选）</label>
 <input name="dockge_port" type="number" min="1024" max="65535" placeholder="留空自动随机分配 20000–59999"/>
@@ -1476,7 +1511,10 @@ function chooseHost(project,selectedHostId=null){
   const hostId=Number(fd.get('host_id'));
   if(project==='3x-ui'){await createHostPlan(hostId,project,Number(fd.get('panel_port')),false,String(fd.get('tls_strategy')||'https'));return;}
   const request={host_id:hostId,project};
-  if(project==='s-ui')request.access_mode=String(fd.get('tls_strategy')||'https');
+  if(project==='s-ui'){
+    request.access_mode=String(fd.get('tls_strategy')||'https');
+    request.panel_port=Number(fd.get('panel_port'));
+  }
   if(project==='dockge'){
     const raw=String(fd.get('dockge_port')||'').trim();
     if(raw){const port=Number(raw);if(!Number.isInteger(port)||port<1024||port>65535){toast('管理端口必须为 1024–65535',true);return;}request.panel_port=port;}
@@ -1509,14 +1547,16 @@ function showJob(id, keepLogOpen=false){
  const postInstallSshIssue=job.project==='3x-ui'&&!stale&&['failed','partial'].includes(job.status)&&
    String(job.logs||'').includes('通过：Official installer finished; sensitive credentials kept on VPS only')&&
    /SSH_(HANDSHAKE_FAILED|CONNECT_TIMEOUT|CONNECTION_REFUSED|NETWORK_ERROR|AUTH_FAILED)/.test(String(job.error||job.logs||''));
+ const changingSuiPort=job.project==='s-ui-port';
  const logSection=`<details class="job-log" id="job-log-details"${keepLogOpen?' open':''}>
-   <summary>安装日志</summary>
+   <summary>${changingSuiPort?'变更日志':'安装日志'}</summary>
    <pre id="task-log" class="pre" tabindex="0">${escapeHtml(job.logs||'暂无执行日志')}</pre>
  </details>`;
  const releaseVersion=p.options?.sui_release?.version;
  const updatingSui=job.project==='s-ui-update';
  const versionLabel=updatingSui?`${p.options.installed_version} → ${releaseVersion}`:releaseVersion;
- let html=modalHead(`${p.name} · ${updatingSui?'更新任务':'部署任务'}`)+`<div class="toolbar">${chip(job)}<span class="chip">${escapeHtml(host?.name||p.hostname)}</span>${p.options?.panel_port?`<span class="chip">${escapeHtml(p.options.panel_port)} / TCP</span>`:''}${releaseVersion?`<span class="chip">S-UI ${escapeHtml(versionLabel)}</span>`:''}</div>`;
+ const portLabel=changingSuiPort?`${p.options.previous_port} → ${p.options.panel_port}`:p.options?.panel_port;
+ let html=modalHead(`${p.name} · ${changingSuiPort?'变更任务':updatingSui?'更新任务':'部署任务'}`)+`<div class="toolbar">${chip(job)}<span class="chip">${escapeHtml(host?.name||p.hostname)}</span>${portLabel?`<span class="chip">${escapeHtml(portLabel)} / TCP</span>`:''}${releaseVersion?`<span class="chip">S-UI ${escapeHtml(versionLabel)}</span>`:''}</div>`;
  if(stale)html+='<div class="modal-tip warning">此任务属于服务器重装前的系统。旧登录信息和审批计划已失效，必须重新检测并创建新的部署方案。</div>';
  if(p.issues.length&&!isExistingXuiPlan(job)&&!existingHiddify)html+=`<div class="modal-tip warning">${p.issues.map(escapeHtml).join('；')}</div>`;
  if(existingHiddify&&inspectHiddify)html+='<div class="modal-tip">检测到 Hiddify 安装文件。请检查服务的当前运行状态。</div>';
@@ -1524,10 +1564,10 @@ function showJob(id, keepLogOpen=false){
  if(recheckHiddify)html+='<p class="helptext">上面是这份方案生成时的检查结果。重新检测会生成新方案，安装前仍需你审批。</p>';
  if(job.status==='planned'&&p.executable&&!stale&&job.needs_refresh===true){
    const hiddify=job.project==='hiddify';
-   const suiInstall=job.project==='s-ui';
+   const suiRecipe=['s-ui','s-ui-https','s-ui-update','s-ui-port'].includes(job.project);
    html+=`<section class="server-next-action pending"><span class="server-next-kicker">旧脚本已更新</span>
-     <h3>这份审批计划来自更新前的版本</h3><p>${suiInstall?'请重新生成方案，查询 S-UI 最新正式版并核对安装版本。':hiddify?'新版使用 Hiddify 官网一键入口。请重新检测并审阅新方案。':'3X-UI HTTPS 命令已修复，旧计划不能直接用。点击下面按钮重新检测并生成当前版本的固定方案；不会立即改动 VPS。'}</p>
-     <button class="btn primary" data-action="regenerate-plan" data-id="${escapeHtml(job.id)}">${hiddify||suiInstall?'重新检测并生成方案 →':'更新为最新 HTTPS 修复方案 →'}</button>
+     <h3>这份审批计划来自更新前的版本</h3><p>${suiRecipe?'请重新检测 S-UI 并审阅当前版本生成的方案。':hiddify?'新版使用 Hiddify 官网一键入口。请重新检测并审阅新方案。':'3X-UI HTTPS 命令已修复，旧计划不能直接用。点击下面按钮重新检测并生成当前版本的固定方案；不会立即改动 VPS。'}</p>
+     <button class="btn primary" data-action="regenerate-plan" data-id="${escapeHtml(job.id)}">${hiddify||suiRecipe?'重新检测并生成方案 →':'更新为最新 HTTPS 修复方案 →'}</button>
    </section>`;
  }else if(job.status==='planned'&&job.project==='dockge'&&!p.executable&&!stale){
    html+=`<section class="server-next-action pending"><span class="server-next-kicker">旧版 Docker 前置条件</span>
@@ -1549,14 +1589,14 @@ function showJob(id, keepLogOpen=false){
    const dockerNote=dockerPrep?'<div class="modal-tip warning"><b>将自动先安装缺少的 Docker / Compose / Git。</b>仅在通过安全检查且你审批后执行。Docker Engine 可能修改 iptables 及容器转发规则；部分容器端口可能绕过 UFW。已有 Docker 或数据冲突不会被强制覆盖，随后继续 Dockge Apps 安装。</div>':'';
    const dockgePublicNote=job.project==='dockge'&&p.options?.access_mode==='public'?'<div class="modal-tip warning"><b>本次部署将把 Dockge Apps 管理端口直接绑定至服务器公网 IP。</b>目标端口 '+escapeHtml(p.options.panel_port)+'/TCP；访问地址将是 http://'+escapeHtml(host?.hostname||p.hostname)+':'+escapeHtml(p.options.panel_port)+'/ 。该地址是未加密 HTTP，且 Dockge 通过 Docker Socket 可管理整台 VPS。<b>首次管理员创建前，任何能访问端口的人都可能抢先注册。</b>请确保云防火墙仅允许可信管理 IP，或先使用 SSH-only 模式完成初始化。只有点击下方的明确审批按钮才会执行公网部署。</div>':'';
    const npmNote=npmPlan?`<div class="modal-tip warning"><b>交给 NPM 统一 HTTPS · 本面板不申请证书</b><p>3X-UI 将开启 VPS 公网 HTTP ${escapeHtml(host?.hostname||p.hostname)}:${escapeHtml(p.npm_proxy.port)}，这是明文管理登录，请先在云安全组仅允许自己的管理 IP。NPM 仍可通过宿主机 127.0.0.1:${escapeHtml(p.npm_proxy.port)} 反代，并为独立域名申请 SSL。S-UI 则仍然只在本机监听。NPM Docker 容器应使用 host 网络模式。不会使用 Certbot 或 ACME TCP 80。</p></div>`:'';
-   html+=`<div class="plan-overview"><h3>${job.project==='3x-ui-https'?'继续配置已安装的 3X-UI HTTPS（不重装）':job.project==='s-ui-https'?'继续配置已安装的 S-UI HTTPS（不重装）':job.project==='s-ui'&&p.options?.access_mode==='https'?'一键安装 S-UI 并申请 IP/域名证书':npmPlan?`安装 ${escapeHtml(p.name)}（无需申请证书，由 NPM 统一 HTTPS）`:xuiHttps?'一键安装 3X-UI 并配置 HTTPS':'准备部署 '+escapeHtml(p.name)}</h3>
+   html+=`<div class="plan-overview"><h3>${changingSuiPort?'修改已安装的 S-UI 管理端口':job.project==='3x-ui-https'?'继续配置已安装的 3X-UI HTTPS（不重装）':job.project==='s-ui-https'?'继续配置已安装的 S-UI HTTPS（不重装）':job.project==='s-ui'&&p.options?.access_mode==='https'?'一键安装 S-UI 并申请 IP/域名证书':npmPlan?`安装 ${escapeHtml(p.name)}（无需申请证书，由 NPM 统一 HTTPS）`:xuiHttps?'一键安装 3X-UI 并配置 HTTPS':'准备部署 '+escapeHtml(p.name)}</h3>
      <p>目标：${escapeHtml(host?.hostname||p.hostname)} · ${p.steps.length} 个受控执行阶段 · 风险：${escapeHtml(p.risk)}</p>
      ${localPanel?'<p>管理面板通过 SSH 隧道访问。</p>':''}
      ${dockerNote}${dockgePublicNote}${npmNote}${publicXuiNote}<div class="modal-tip warning">${updatingSui?'确认后将短暂停止 S-UI 以迁移数据库，并验证原访问入口。请避开正在使用的时段。':dedicatedHiddify?'请确认这是已备份的专用 VPS。Hiddify 会修改系统和本机防火墙，使用 80/443；域名与证书在安装后由 Hiddify 配置。':'审批一次后将执行已固定的安装步骤；包括 APT 依赖处理、证书签发（如果需要）和所需的本机 UFW 端口规则。云厂商安全组仍需另行放行；建议先备份 VPS。'}</div></div>
      <form id="approve-form"><div class="modal-actions plan-primary-actions">
        <button type="button" class="btn subtle" data-action="regenerate-plan" data-id="${escapeHtml(job.id)}">重新检测方案</button>
        <button type="button" class="btn ghost" data-action="close-modal">暂不部署</button>
-       <button class="btn primary" type="submit">${dedicatedHiddify?'确认在专用 VPS 安装':['3x-ui-https','s-ui-https'].includes(job.project)?'确认继续 HTTPS（不重装）':publicXuiNote?'确认开启公网 HTTP（不申请证书）':dockgePublicNote?'确认公网开放并部署 Dockge Apps':dockerPrep?'确认安装依赖并部署 Dockge Apps':'确认并一键部署'}</button>
+       <button class="btn primary" type="submit">${changingSuiPort?'确认切换管理端口':dedicatedHiddify?'确认在专用 VPS 安装':['3x-ui-https','s-ui-https'].includes(job.project)?'确认继续 HTTPS（不重装）':publicXuiNote?'确认开启公网 HTTP（不申请证书）':dockgePublicNote?'确认公网开放并部署 Dockge Apps':dockerPrep?'确认安装依赖并部署 Dockge Apps':'确认并一键部署'}</button>
      </div></form>`;
  }else if(isExistingXuiPlan(job)&&!stale){
    html+=`<section class="server-next-action is-ready"><span class="server-next-kicker">已安装 · 无需审批</span>
@@ -1586,7 +1626,7 @@ function showJob(id, keepLogOpen=false){
        ${job.project==='3x-ui'&&!stale&&['completed','partial'].includes(job.status)&&!postInstallSshIssue?`<button class="btn primary" data-action="installed-xui" data-id="${job.host_id}">查看面板信息</button>${(p.options?.access_mode==='https'&&job.status==='completed')||p.options?.access_mode==='npm'||state.jobs.some(x=>x.project==='3x-ui-https'&&x.plan.options?.source_job_id===job.id&&['completed','queued','running'].includes(x.status))?'':`<button class="btn subtle" data-action="xui-upgrade" data-id="${escapeHtml(job.id)}">继续完成 HTTPS</button>`}`:''}
        ${job.project==='s-ui'&&!stale&&['completed','partial'].includes(job.status)?`<button class="btn primary" data-action="installed-sui" data-id="${job.host_id}">查看 S-UI 面板信息</button>${job.status==='partial'||(!['https','npm'].includes(p.options?.access_mode))?`<button class="btn subtle" data-action="sui-upgrade" data-id="${job.host_id}">继续完成 HTTPS</button>`:''}`:''}
        ${job.project==='s-ui-https'&&!stale&&job.status==='completed'?`<button class="btn primary" data-action="installed-sui" data-id="${job.host_id}">查看 S-UI HTTPS 面板</button>`:''}
-       ${updatingSui&&!stale&&['completed','failed','interrupted'].includes(job.status)?`<button class="btn primary" data-action="installed-sui" data-id="${job.host_id}">查看 S-UI 状态</button>`:''}
+       ${(updatingSui||changingSuiPort)&&!stale&&['completed','failed','interrupted'].includes(job.status)?`<button class="btn primary" data-action="installed-sui" data-id="${job.host_id}">${changingSuiPort&&job.status==='completed'?'查看新的面板地址':'查看 S-UI 状态'}</button>`:''}
        ${['dockge','dockge-access'].includes(job.project)&&!stale&&job.status==='completed'?`<button class="btn primary" data-action="installed-dockge" data-id="${job.host_id}">${p.name==='Dockge'?'查看旧版 Dockge 状态':'查看 Dockge Apps 面板信息'}</button>`:''}
        ${job.project==='s-ui-https'&&job.status==='failed'?`<button class="btn subtle" data-action="regenerate-plan" data-id="${escapeHtml(job.id)}">修复后重新生成 S-UI HTTPS 方案</button>`:''}
        ${job.project==='3x-ui-https'&&!stale&&job.status==='completed'?`<button class="btn primary" data-action="installed-xui" data-id="${job.host_id}">查看 HTTPS 面板信息</button>`:''}
@@ -1651,6 +1691,7 @@ async function regeneratePlan(id){
    if(oldJob.project==='3x-ui'){payload.panel_port=oldJob.plan.options?.panel_port||24443;payload.access_mode=oldJob.plan.options?.access_mode||'https';}
    if(oldJob.project==='3x-ui-https')payload.source_job_id=oldJob.plan.options?.source_job_id;
    if(oldJob.project==='s-ui')payload.access_mode=oldJob.plan.options?.access_mode||'https';
+   if(['s-ui','s-ui-port'].includes(oldJob.project))payload.panel_port=oldJob.plan.options?.panel_port;
    if(['dockge','dockge-access'].includes(oldJob.project)){
      payload.panel_port=oldJob.plan.options?.panel_port;
      payload.access_mode=oldJob.plan.options?.access_mode||'local';
@@ -2002,6 +2043,7 @@ document.addEventListener('click',async e=>{
   else if(act==='copy-dockge-url')await copyXuiField('dockge-url','Dockge Apps 管理地址');
   else if(act==='copy-dockge-tunnel')await copyXuiField('dockge-tunnel','Dockge Apps SSH 隧道命令');
   else if(act==='sui-upgrade')await suiUpgrade(Number(id));
+  else if(act==='sui-port')editSuiPort(Number(id),Number(t.dataset.port),t.dataset.mode);
   else if(act==='sui-update-plan')await createSuiUpdatePlan(Number(id));
   else if(act==='sui-update-check')await checkSuiUpdate(Number(id));
   else if(act==='toggle-sui-password'){const field=el('#sui-password');if(field)field.type=field.type==='password'?'text':'password';}

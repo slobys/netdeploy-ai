@@ -124,7 +124,7 @@ let fingerprintRequests = 0;
 let planCreations = 0;
 let xuiStatus = {installed:false,service:'absent',managed:false,port:null,access_mode:'unavailable'};
 let returnedJobs=null;
-let runtimeVersion='0.3.55';
+let runtimeVersion='0.3.56';
 let xuiReadRequests=0;
 let suiReadRequests=0;
 let suiStatus={installed:false,service:'absent',managed:false,access_mode:'unavailable'};
@@ -445,9 +445,9 @@ function fingerprintFor(label) {
   await evaluate('loadAll(true)');
   assert(made.get('.tag.alpha').textContent.includes('版本不一致'));
   assert(made.get('.tag.alpha').textContent.includes('0.3.8'));
-  runtimeVersion='0.3.55';
+  runtimeVersion='0.3.56';
   await evaluate('loadAll(true)');
-  assert(made.get('.tag.alpha').textContent==='ALPHA v0.3.55');
+  assert(made.get('.tag.alpha').textContent==='ALPHA v0.3.56');
   returnedJobs=null;
   evaluate("state.token=''");
 
@@ -714,7 +714,8 @@ function fingerprintFor(label) {
   evaluate("chooseHost('s-ui')");
   assert(modal.innerHTML.includes('name="tls_strategy"'));
   assert(modal.innerHTML.includes('value="npm"'));
-  assert(modal.innerHTML.includes('S-UI 管理端口固定 2095'));
+  assert(modal.innerHTML.includes('for="sui-install-port"'));
+  assert(modal.innerHTML.includes('name="panel_port" type="number" min="1024" max="65535" value="2095"'));
   const npmPlanUI={...freshJob,project:'s-ui',plan:{
     ...freshJob.plan,name:'S-UI',options:{access_mode:'npm'},
     npm_proxy:{scheme:'http',host:'127.0.0.1',port:2095,network_mode:'host',websockets:false},

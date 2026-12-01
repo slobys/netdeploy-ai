@@ -48,10 +48,22 @@ ProtectHome=read-only
 WantedBy=multi-user.target
 """
 
-LOCAL_LISTENER_GUARD = r"""# Accept exactly one TCP listener on each expected IPv4 loopback address.
+LOCAL_LISTENER_GUARD = r"""sui_panel_port() {
+    local record=/var/lib/netdeploy/s-ui/install-result.env value
+    test -f "$record" && test ! -L "$record" && test -O "$record" &&
+        test "$(stat -c %a "$record")" = 600 || return 1
+    value="$(sed -n 's/^SUI_PANEL_PORT=//p' "$record")"
+    printf '%s\n' "$value" | grep -Eq '^[1-9][0-9]{3,4}$' &&
+        [ "$value" -ge 1024 ] && [ "$value" -le 65535 ] &&
+        [ "$value" -ne 2096 ] || return 1
+    printf '%s\n' "$value"
+}
+# Accept exactly one TCP listener on each expected IPv4 loopback address.
 # A second wildcard, public, IPv6, or unexpected listener must fail closed.
 sui_local_listeners_only() {
-    for port in 2095 2096; do
+    local panel_port="${1:-}" port addresses
+    if [ -z "$panel_port" ]; then panel_port="$(sui_panel_port)" || return 1; fi
+    for port in "$panel_port" 2096; do
         addresses="$(ss -Hltn "sport = :$port" | awk '{print $4}')"
         test "$addresses" = "127.0.0.1:$port" || return 1
     done
@@ -76,8 +88,9 @@ done
 if systemctl list-unit-files --no-legend s-ui.service 2>/dev/null | grep -q '^s-ui[.]service'; then
     echo 'SUI_ALREADY_INSTALLED: refusing to overwrite an existing service' >&2; exit 13
 fi
-for port in 2095 2096; do
-    if ss -Hltn "sport = :$port" | grep -q .; then
+for port in __PANEL_PORT__ 2096; do
+    addresses="$(ss -Hltn "sport = :$port")"
+    if [ -n "$addresses" ]; then
         echo "SUI_PORT_IN_USE: TCP $port is occupied; refusing to overwrite" >&2
         exit 14
     fi
@@ -206,7 +219,7 @@ sub_path="$(openssl rand -hex 12)"
 test -n "$username" && test -n "$password" && test -n "$base_path" && test -n "$sub_path"
 /usr/local/s-ui/sui admin -username "$username" -password "$password" >/dev/null 2>&1
 test -f /usr/local/s-ui/db/s-ui.db
-/usr/local/s-ui/sui setting -port 2095 -path "/$base_path/" -subPort 2096 \
+/usr/local/s-ui/sui setting -port __PANEL_PORT__ -path "/$base_path/" -subPort 2096 \
   -subPath "/$sub_path/" >/dev/null 2>&1
 SUI_INIT_USERNAME="$username" SUI_INIT_WEBPATH="/$base_path/" \
 SUI_INIT_SUBPATH="/$sub_path/" python3 - <<'PY'
@@ -228,7 +241,7 @@ try:
     db.commit()
     expected = {
         "webListen": "127.0.0.1", "subListen": "127.0.0.1",
-        "webPort": "2095", "subPort": "2096",
+        "webPort": "__PANEL_PORT__", "subPort": "2096",
         "webPath": path, "subPath": sub,
     }
     current = dict(db.execute("SELECT key,value FROM settings"))
@@ -245,7 +258,7 @@ install -d -m 700 /var/lib/netdeploy/s-ui
 record='/var/lib/netdeploy/s-ui/install-result.env'
 test ! -e "$record"
 {
- printf 'SUI_PANEL_PORT=2095\n'
+ printf 'SUI_PANEL_PORT=__PANEL_PORT__\n'
  printf 'SUI_WEB_BASE_PATH=%s\n' "$base_path"
  printf 'SUI_SUB_PORT=2096\n'
  printf 'SUI_USERNAME=%s\n' "$username"
@@ -265,6 +278,7 @@ __LOCAL_GUARD__
 test "$(id -u)" = 0
 record='/var/lib/netdeploy/s-ui/install-result.env'
 test -f "$record" && test "$(stat -c %a "$record")" = 600
+test "$(sui_panel_port)" = __PANEL_PORT__
 systemctl enable s-ui >/dev/null
 systemctl start s-ui >/dev/null
 ready=no
@@ -283,7 +297,7 @@ fi
 path="$(sed -n 's/^SUI_WEB_BASE_PATH=//p' "$record")"
 printf '%s' "$path" | grep -Eq '^[a-f0-9]{24}$'
 code="$(curl --proto '=http' --noproxy '*' --silent --output /dev/null \
-  --write-out '%{http_code}' --max-time 10 "http://127.0.0.1:2095/$path/")" || {
+  --write-out '%{http_code}' --max-time 10 "http://127.0.0.1:__PANEL_PORT__/$path/")" || {
     systemctl disable --now s-ui >/dev/null 2>&1 || true
     echo 'SUI_LOCAL_HTTP_FAILED: service stopped' >&2
     exit 47
@@ -292,13 +306,15 @@ case "$code" in 200|301|302|303|307|308|401) ;;
 *) systemctl disable --now s-ui >/dev/null 2>&1 || true
    echo 'SUI_HTTP_STATUS_INVALID: service stopped' >&2; exit 48 ;;
 esac
-echo 'SUI_LOCAL_READY: S-UI pinned version active on 127.0.0.1:2095; SSH tunnel required'
+echo 'SUI_LOCAL_READY: S-UI pinned version active on 127.0.0.1:__PANEL_PORT__; SSH tunnel required'
 """
 
 HTTPS_STATUS_GUARD = r'''# HTTPS is valid only when the certificate, renewal timer, TCP listeners and
 # real IPv4 TLS handshake all agree. No credentials are returned by this check.
 __PUBLIC_SOCKET_CHECK__
 sui_https_verified() {
+    local panel_port
+    panel_port="$(sui_panel_port)" || return 1
     record='/var/lib/netdeploy/s-ui/install-result.env'
     test -f "$record" && test ! -L "$record" &&
         test "$(stat -c %u "$record")" = 0 &&
@@ -332,7 +348,7 @@ sui_https_verified() {
     systemctl is-active --quiet s-ui || return 1
     test "$(systemctl is-active "$timer")" = active || return 1
     test "$(ss -Hltn 'sport = :2096' | awk '{print $4}')" = "127.0.0.1:2096" || return 1
-    netdeploy_public_socket 2095 || return 1
+    netdeploy_public_socket "$panel_port" || return 1
     cert="$cert_root/live/$identity/fullchain.pem"
     key="$cert_root/live/$identity/privkey.pem"
     test -s "$cert" && test -s "$key" || return 1
@@ -344,17 +360,17 @@ sui_https_verified() {
     if [ "$family" = 6 ]; then
         tls_host="$identity"
         [ "$mode" != ip ] || tls_host="[$identity]"
-        tls_connect='::[::1]:2095'
+        tls_connect="::[::1]:$panel_port"
         tls_flags='-6 -g'
     else
         tls_host="$identity"
-        tls_connect="$identity:2095:127.0.0.1:2095"
+        tls_connect="$identity:$panel_port:127.0.0.1:$panel_port"
         tls_flags=-4
     fi
     code="$(curl $tls_flags --noproxy '*' --proto '=https' --tlsv1.2 --silent \
         --output /dev/null --write-out '%{http_code}' --connect-timeout 3 --max-time 8 \
         --connect-to "$tls_connect" \
-        "https://$tls_host:2095/$path/" 2>/dev/null)" || return 1
+        "https://$tls_host:$panel_port/$path/" 2>/dev/null)" || return 1
     case "$code" in 200|301|302|303|307|308|401|403) ;; *) return 1 ;; esac
     return 0
 }
@@ -372,9 +388,9 @@ if test ! -x /usr/local/s-ui/sui; then
 fi
 echo 'SUI_INSTALLED=yes'
 if systemctl is-active --quiet s-ui; then echo 'SUI_SERVICE=active'; else echo 'SUI_SERVICE=inactive'; fi
-if test -f /var/lib/netdeploy/s-ui/install-result.env &&
-   test "$(stat -c %a /var/lib/netdeploy/s-ui/install-result.env)" = 600; then
+if panel_port="$(sui_panel_port)"; then
     echo 'SUI_MANAGED=yes'
+    printf 'SUI_PANEL_PORT=%s\n' "$panel_port"
 else
     echo 'SUI_MANAGED=no'
 fi
@@ -393,8 +409,7 @@ __LOCAL_GUARD__
 __HTTPS_GUARD__
 test "$(id -u)" = 0
 test -x /usr/local/s-ui/sui
-test -f /var/lib/netdeploy/s-ui/install-result.env
-test "$(stat -c %a /var/lib/netdeploy/s-ui/install-result.env)" = 600
+panel_port="$(sui_panel_port)"
 systemctl is-active --quiet s-ui
 if sui_local_listeners_only; then
     access_mode=local
@@ -417,11 +432,11 @@ printf '%s' "$password" | grep -Eq '^[a-f0-9]{48}$'
 printf '%s' "$path" | grep -Eq '^[a-f0-9]{24}$'
 if [ "$access_mode" = local ]; then
 code="$(curl --proto '=http' --noproxy '*' --silent --output /dev/null \
- --write-out '%{http_code}' --max-time 10 "http://127.0.0.1:2095/$path/")"
+ --write-out '%{http_code}' --max-time 10 "http://127.0.0.1:$panel_port/$path/")"
 case "$code" in 200|301|302|303|307|308|401) ;; *) exit 49;; esac
 fi
-printf 'SUI_PANEL_PORT=2095\nSUI_USERNAME=%s\nSUI_PASSWORD=%s\nSUI_WEB_BASE_PATH=%s\nSUI_ACCESS_MODE=%s\n' \
- "$username" "$password" "$path" "$access_mode"
+printf 'SUI_PANEL_PORT=%s\nSUI_USERNAME=%s\nSUI_PASSWORD=%s\nSUI_WEB_BASE_PATH=%s\nSUI_ACCESS_MODE=%s\n' \
+ "$panel_port" "$username" "$password" "$path" "$access_mode"
 if [ "$access_mode" = https ]; then
     printf 'SUI_TLS_IDENTITY=%s\n' "$identity"
 else
@@ -510,14 +525,28 @@ def latest_release(arch: str) -> dict[str, str]:
     return validate_release({"version": version, "sha256": digest.removeprefix("sha256:")})
 
 
-def steps(arch: str, release: dict | None = None) -> list[dict]:
+def validate_panel_port(port: object) -> int:
+    if type(port) is not int or not 1024 <= port <= 65535 or port == SUB_PORT:
+        raise ValueError("S-UI 管理端口须为 1024–65535 的整数，2096 留给订阅")
+    return port
+
+
+def parse_panel_port(value: str) -> int:
+    if not re.fullmatch(r"[1-9][0-9]{3,4}", value):
+        raise ValueError("S-UI 管理端口记录无效")
+    return validate_panel_port(int(value))
+
+
+def steps(arch: str, release: dict | None = None, panel_port: int = PORT) -> list[dict]:
+    port = validate_panel_port(panel_port)
     name = asset_name(arch)
     # Old history is rebuilt offline with its original version and commands.
     if release is None:
         release = {"version": LEGACY_VERSION, "sha256": LEGACY_ARTIFACTS[arch][1]}
     release = validate_release(release)
     version = release["version"]
-    common = {"__ARCH__": arch, "__VERSION__": version, "__ASSET__": name, "__DIGEST__": release["sha256"]}
+    common = {"__ARCH__": arch, "__VERSION__": version, "__ASSET__": name,
+              "__DIGEST__": release["sha256"], "__PANEL_PORT__": str(port)}
     def render(script: str) -> str:
         for old, new in common.items():
             script = script.replace(old, new)
@@ -528,8 +557,8 @@ def steps(arch: str, release: dict | None = None) -> list[dict]:
         {"label": f"下载并校验官方 {version} 发行包 SHA-256", "script": render(DOWNLOAD), "timeout": 300},
         {"label": "安全解包、随机初始化管理员并强制本机监听（敏感输出隐藏）",
          "script": render(CONFIGURE).replace("__SERVICE_UNIT__", SERVICE_UNIT.rstrip().replace("__VERSION_NUMBER__", version[1:])), "timeout": 180},
-        {"label": "启动并验证 127.0.0.1:2095，本机 SSH 隧道访问",
-         "script": VALIDATE.replace("__LOCAL_GUARD__", LOCAL_LISTENER_GUARD), "timeout": 80},
+        {"label": f"启动并验证 127.0.0.1:{port}，本机 SSH 隧道访问",
+         "script": render(VALIDATE).replace("__LOCAL_GUARD__", LOCAL_LISTENER_GUARD), "timeout": 80},
     ]
 
 
@@ -552,7 +581,7 @@ def parse_status(raw: str) -> dict:
         "managed": values.get("SUI_MANAGED") == "yes",
         "access_mode": "https" if values.get("SUI_ACCESS") == "https" else (
             "local" if values.get("SUI_ACCESS") == "local" else "unverified"),
-        "port": PORT,
+        "port": parse_panel_port(values.get("SUI_PANEL_PORT", str(PORT))),
     }
     if result["access_mode"] == "https":
         result["identity"] = _sui_identity(values.get("SUI_IDENTITY", ""))
@@ -568,8 +597,7 @@ def parse_access(raw: str, host: dict) -> dict:
         if key in values:
             raise ValueError("重复的 S-UI 凭据字段")
         values[key] = val
-    if values.get("SUI_PANEL_PORT") != str(PORT):
-        raise ValueError("安装记录与固定面板端口不一致")
+    port = parse_panel_port(values.get("SUI_PANEL_PORT", ""))
     username = values.get("SUI_USERNAME", "")
     password = values.get("SUI_PASSWORD", "")
     path = values.get("SUI_WEB_BASE_PATH", "")
@@ -584,18 +612,18 @@ def parse_access(raw: str, host: dict) -> dict:
         raise ValueError("不支持的 S-UI 访问模式")
     result = {
         "username": username, "password": password,
-        "port": PORT, "access_mode": access_mode,
+        "port": port, "access_mode": access_mode,
         "initial_credentials_only": True,
     }
     if access_mode == "https":
         identity = _sui_identity(values.get("SUI_TLS_IDENTITY", ""))
-        result["direct_url"] = f"https://{url_authority(identity)}:{PORT}/{path}/"
+        result["direct_url"] = f"https://{url_authority(identity)}:{port}/{path}/"
         result["certificate_identity"] = identity
         mode, _ = identify(identity)
         result["certificate_paths"] = _certificate_paths(mode, identity)
     else:
-        result["local_url"] = f"http://127.0.0.1:{PORT}/{path}/"
-        result["ssh_tunnel"] = f"ssh -N -p {sshport} -L {PORT}:127.0.0.1:{PORT} {user}@{hostname}"
+        result["local_url"] = f"http://127.0.0.1:{port}/{path}/"
+        result["ssh_tunnel"] = f"ssh -N -p {sshport} -L {port}:127.0.0.1:{port} {user}@{hostname}"
         candidate = _host_certificate_identity(host)
         if candidate and values.get("SUI_CERT_IDENTITY") == candidate[1]:
             result["certificate_paths"] = _certificate_paths(*candidate)

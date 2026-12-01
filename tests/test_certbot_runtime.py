@@ -68,7 +68,7 @@ def test_sui_ip_uses_same_isolated_runtime_and_https_access_is_not_http():
     assert "netdeploy-certbot-renew.timer" in SUI_STATUS
     assert "cert_root='/etc/letsencrypt'" in SUI_STATUS
     assert 'if [ "$access_mode" = local ]; then' in SUI_ACCESS
-    assert SUI_ACCESS.index('if [ "$access_mode" = local ]; then') < SUI_ACCESS.index("http://127.0.0.1:2095")
+    assert SUI_ACCESS.index('if [ "$access_mode" = local ]; then') < SUI_ACCESS.index("http://127.0.0.1:$panel_port")
     assert "elif sui_https_verified; then" in SUI_ACCESS
 
 

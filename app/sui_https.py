@@ -1,7 +1,7 @@
 """Controlled S-UI native HTTPS setup for local-only managed installs.
 
 The release supports webCertFile, webKeyFile, webDomain and webListen. Public
-Web TCP 2095 is enabled only after trusted certificate and renewal validation.
+The management port is enabled only after trusted certificate and renewal validation.
 The subscription listener TCP 2096 must remain on 127.0.0.1 throughout.
 """
 from __future__ import annotations
@@ -11,7 +11,7 @@ from .https_upgrade import (https_steps as xui_https_steps, identify, tls_family
                             tls_probe_args, is_ipv6_identity, url_authority,
                             IPV6_IDENTITY_PREFLIGHT)
 from .listening import PUBLIC_SOCKET_CHECK
-from .s_ui import HTTPS_STATUS_GUARD, LOCAL_LISTENER_GUARD, PORT
+from .s_ui import HTTPS_STATUS_GUARD, LOCAL_LISTENER_GUARD, PORT, validate_panel_port
 from .certbot_runtime import cert_root, renew_timer
 
 
@@ -25,7 +25,7 @@ record='/var/lib/netdeploy/s-ui/install-result.env'
 test -f "$record" && test ! -L "$record"
 test "$(stat -c %a "$record")" = 600
 test "$(stat -c %u "$record")" = 0
-test "$(sed -n 's/^SUI_PANEL_PORT=//p' "$record")" = 2095
+test "$(sui_panel_port)" = __PANEL_PORT__
 test "$(grep -c '^SUI_TLS_IDENTITY=' "$record")" = 0
 sui_local_listeners_only || {
     echo 'SUI_LOCAL_ONLY_REQUIRED: HTTPS requires both ports localhost-only' >&2; exit 25;
@@ -66,6 +66,11 @@ cert='__CERT_ROOT__/live/__IDENTITY__/fullchain.pem'
 key='__CERT_ROOT__/live/__IDENTITY__/privkey.pem'
 test -f "$record" && test ! -L "$record"
 test "$(stat -c %u "$record")" = 0 && test "$(stat -c %a "$record")" = 600
+base="${record%/*}"
+test -d "$base" && test -O "$base" && test ! -L "$base"
+exec 9>"$base/update.lock"
+flock -n 9 || { echo 'SUI_CHANGE_BUSY'; exit 55; }
+test "$(sui_panel_port)" = __PANEL_PORT__
 test -s "$db" && test -s "$cert" && test -s "$key"
 systemctl is-active --quiet s-ui
 sui_local_listeners_only
@@ -128,7 +133,7 @@ conn = sqlite3.connect(db_path, timeout=10)
 try:
     conn.execute("BEGIN IMMEDIATE")
     required = {"webListen": "127.0.0.1", "webCertFile": "", "webKeyFile": "",
-                "webDomain": "", "webPort": "2095", "subListen": "127.0.0.1",
+                "webDomain": "", "webPort": "__PANEL_PORT__", "subListen": "127.0.0.1",
                 "subPort": "2096", "webPath": "/" + path + "/"}
     for item, expected in required.items():
         rows = conn.execute("SELECT id,value FROM settings WHERE key=?", (item,)).fetchall()
@@ -143,17 +148,17 @@ finally:
 PY
 systemctl restart s-ui
 
-# Go may represent a wildcard socket as *:2095 or [::]:2095.
+# Go may represent a wildcard socket with either * or [::].
 # TLS validation uses a real IPv4 handshake with an identity-checked cert.
 ready=no
 for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
     if systemctl is-active --quiet s-ui &&
-       netdeploy_public_socket 2095 &&
+       netdeploy_public_socket __PANEL_PORT__ &&
        test "$(ss -Hltn 'sport = :2096' | awk '{print $4}')" = '127.0.0.1:2096'; then
         code="$(curl __TLS_CURL_FLAGS__ --noproxy '*' --proto '=https' --tlsv1.2 --silent \
             --output /dev/null --write-out '%{http_code}' --max-time 8 \
             --connect-to '__TLS_CONNECT__' \
-            'https://__TLS_URL_HOST__:2095/'"$web_path"'/' 2>/dev/null)" || code=000
+            'https://__TLS_URL_HOST__:__PANEL_PORT__/'"$web_path"'/' 2>/dev/null)" || code=000
         case "$code" in 200|301|302|303|307|308|401|403) ready=yes; break ;; esac
     fi
     sleep 1
@@ -164,7 +169,7 @@ if [ "$ready" != yes ]; then
 fi
 
 # Open only the reviewed management port in local UFW, not subscription 2096.
-""" + allow_port_script(PORT, "tcp") + r"""
+__UFW_PANEL_PORT__
 __IPV6_PUBLIC_HEALTH__
 # Record HTTPS identity atomically only after successful TLS/UFW validation.
 temp="$(mktemp /var/lib/netdeploy/s-ui/.result.XXXXXXXX)"
@@ -181,23 +186,24 @@ sui_https_verified || {
 }
 changed=no
 trap - EXIT
-echo 'SUI_HTTPS_VERIFIED: public HTTPS active on TCP 2095; subscription remains local'
-echo 'Cloud security group must separately allow TCP 2095 from your management IP'
+echo 'SUI_HTTPS_VERIFIED: public HTTPS active on TCP __PANEL_PORT__; subscription remains local'
+echo 'Cloud security group must separately allow TCP __PANEL_PORT__ from your management IP'
 """
 
 
 def https_steps(identity: str, ssh_ipv4: str | None = None,
-                ssh_ipv6: str | None = None) -> list[dict]:
+                ssh_ipv6: str | None = None, panel_port: int = PORT) -> list[dict]:
     """Build four immutable HTTPS stages, sharing reviewed 3X-UI ACME steps."""
+    port = validate_panel_port(panel_port)
     mode, identity = identify(identity)
     family = tls_family(identity, ssh_ipv4, ssh_ipv6)
     if ssh_ipv4 is not None:
         ssh_ipv4 = identify(ssh_ipv4)[1]
     if ssh_ipv6 is not None:
         ssh_ipv6 = identify(ssh_ipv6)[1]
-    transport = tls_probe_args(identity, PORT, family)
+    transport = tls_probe_args(identity, port, family)
     transport["__TLS_CURL_FLAGS__"] = "-6 -g" if family == 6 else "-4"
-    core = xui_https_steps(identity, PORT, ssh_ipv4, ssh_ipv6)
+    core = xui_https_steps(identity, port, ssh_ipv4, ssh_ipv6)
     root = cert_root(mode)
     dep = dict(core[1])
     issuer = dict(core[2])
@@ -232,10 +238,10 @@ RENEW_HOOK"""
         preflight = (preflight.split(marker, 1)[0] +
                      IPV6_IDENTITY_PREFLIGHT + acme_ufw_script())
         pin = ssh_ipv6 if ssh_ipv6 is not None else identity
-        resolver = f"--resolve '{identity}:{PORT}:[{pin}]'" if mode == "domain" else ""
+        resolver = f"--resolve '{identity}:{port}:[{pin}]'" if mode == "domain" else ""
         public_health = r"""code6="$(curl -6 -g --noproxy '*' --proto '=https' --tlsv1.2 \
     --silent --output /dev/null --write-out '%{http_code}' --max-time 8 \
-    __PUBLIC_RESOLVE__ 'https://__TLS_URL_HOST__:2095/'"$web_path"'/' 2>/dev/null)" || code6=000
+    __PUBLIC_RESOLVE__ 'https://__TLS_URL_HOST__:__PANEL_PORT__/'"$web_path"'/' 2>/dev/null)" || code6=000
 case "$code6" in 200|301|302|303|307|308|401|403) ;;
 *) echo 'SUI_IPV6_PUBLIC_HTTPS_FAILED: IPv6 TLS identity failed; rolling back' >&2; exit 36 ;;
 esac""".replace("__PUBLIC_RESOLVE__", resolver)
@@ -246,6 +252,8 @@ esac""".replace("__PUBLIC_RESOLVE__", resolver)
         "__SSH_IP__": ssh_ipv4 or "", "__SSH_IPV6__": ssh_ipv6 or "",
         "__CHECK__": "checkip" if mode == "ip" else "checkhost",
         "__IPV6_PUBLIC_HEALTH__": public_health,
+        "__PANEL_PORT__": str(port),
+        "__UFW_PANEL_PORT__": allow_port_script(port, "tcp"),
         "__SUI_TLS_FAMILY_RECORD__": family_record,
         **transport,
         "__WEB_DOMAIN__": identity if mode == "domain" else "",

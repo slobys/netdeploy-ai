@@ -1,7 +1,8 @@
 """Read-only detection and reviewed in-place updates for NetDeploy's S-UI."""
 from __future__ import annotations
 
-from .s_ui import DOWNLOAD, HTTPS_STATUS_GUARD, LOCAL_LISTENER_GUARD, asset_name, validate_release
+from .s_ui import (DOWNLOAD, HTTPS_STATUS_GUARD, LOCAL_LISTENER_GUARD, PORT,
+                   asset_name, parse_panel_port, validate_panel_port, validate_release)
 
 
 def version_key(version: str) -> tuple[int, ...]:
@@ -33,11 +34,13 @@ sui_managed_running() {
     test "$(readlink "/proc/$(systemctl show -p MainPID --value s-ui)/exe")" = "$root/sui"
 }
 sui_update_access() {
-    if sui_local_listeners_only; then
+    local panel_port
+    panel_port="$(sui_panel_port)" || return 1
+    if sui_local_listeners_only "$panel_port"; then
         path="$(sed -n 's/^SUI_WEB_BASE_PATH=//p' "$record")"
         printf '%s' "$path" | grep -Eq '^[a-f0-9]{24}$' || return 1
         code="$(curl --proto '=http' --noproxy '*' --silent --output /dev/null \
-            --write-out '%{http_code}' --max-time 5 "http://127.0.0.1:2095/$path/")" || return 1
+            --write-out '%{http_code}' --max-time 5 "http://127.0.0.1:$panel_port/$path/")" || return 1
         case "$code" in 200|301|302|303|307|308|401) printf 'local\n';; *) return 1;; esac
     elif sui_https_verified; then
         printf 'https\n'
@@ -49,15 +52,16 @@ sui_update_access() {
 
 CHECK = "set -euo pipefail\n" + GUARDS + r"""
 test "$(id -u)" = 0
-if ! sui_managed_running || ! mode="$(sui_update_access)" || ! version="$(sui_version "$root/sui")" || [ -z "$version" ]; then
+if ! sui_managed_running || ! port="$(sui_panel_port)" || ! mode="$(sui_update_access)" ||
+   ! version="$(sui_version "$root/sui")" || [ -z "$version" ]; then
     echo 'SUI_UPDATE_READY=no'
     exit 0
 fi
-printf 'SUI_UPDATE_READY=yes\nSUI_VERSION=%s\nSUI_MODE=%s\nSUI_ARCH=%s\n' "$version" "$mode" "$(uname -m)"
+printf 'SUI_UPDATE_READY=yes\nSUI_VERSION=%s\nSUI_MODE=%s\nSUI_ARCH=%s\nSUI_PANEL_PORT=%s\n' "$version" "$mode" "$(uname -m)" "$port"
 """
 
 
-def parse_check(output: str) -> dict[str, str] | None:
+def parse_check(output: str) -> dict | None:
     values = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
     if values.get("SUI_UPDATE_READY") != "yes":
         return None
@@ -66,7 +70,8 @@ def parse_check(output: str) -> dict[str, str] | None:
     asset_name(arch)
     if mode not in {"local", "https"}:
         raise ValueError("无法确认 S-UI 管理入口的访问方式")
-    return {"version": version, "mode": mode, "arch": arch}
+    return {"version": version, "mode": mode, "arch": arch,
+            "port": parse_panel_port(values.get("SUI_PANEL_PORT", ""))}
 
 
 APPLY = "set -euo pipefail\n" + GUARDS + r"""
@@ -79,6 +84,7 @@ test -d "$base" && test -O "$base" && test ! -L "$base"
 exec 9>"$base/update.lock"
 flock -n 9 || { echo 'SUI_UPDATE_BUSY'; exit 55; }
 test "$(sui_version "$root/sui")" = '__FROM__'
+test "$(sui_panel_port)" = __PANEL_PORT__
 test "$(sui_update_access)" = '__MODE__'
 test -d "$root/db" && test -O "$root/db" && test ! -L "$root/db"
 test -f "$root/db/s-ui.db" && test -O "$root/db/s-ui.db" && test ! -L "$root/db/s-ui.db"
@@ -126,7 +132,8 @@ finish() {
 }
 ready() {
     for attempt in 1 2 3 4 5; do
-        if sui_managed_running && [ "$(sui_update_access)" = '__MODE__' ] &&
+        if sui_managed_running && [ "$(sui_panel_port)" = __PANEL_PORT__ ] &&
+           [ "$(sui_update_access)" = '__MODE__' ] &&
            [ "$(sui_version "$root/sui")" = "$1" ]; then
             return 0
         fi
@@ -181,13 +188,13 @@ printf 'SUI_UPDATE_OK: %s; protected backup: %s\n' '__VERSION__' "$backup"
 """
 
 
-def update_steps(arch: str, installed: str, mode: str, release: dict) -> list[dict]:
+def update_steps(arch: str, installed: str, mode: str, release: dict, panel_port: int = PORT) -> list[dict]:
     release = validate_release(release)
     if version_key(release["version"]) <= version_key(installed) or mode not in {"local", "https"}:
         raise ValueError("只允许更新到更高的 S-UI 正式版，且须确认当前访问方式")
     replacements = {"__ARCH__": arch, "__FROM__": installed, "__MODE__": mode,
                     "__VERSION__": release["version"], "__ASSET__": asset_name(arch),
-                    "__DIGEST__": release["sha256"]}
+                    "__DIGEST__": release["sha256"], "__PANEL_PORT__": str(validate_panel_port(panel_port))}
 
     def render(script):
         for token, value in replacements.items():
