@@ -1,6 +1,6 @@
-/* NetDeploy AI v0.3.51 – no external JavaScript, no generated remote shell. */
+/* NetDeploy AI v0.3.52 – no external JavaScript, no generated remote shell. */
 const el = (s) => document.querySelector(s);
-const CLIENT_VERSION = '0.3.51';
+const CLIENT_VERSION = '0.3.52';
 const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const state = {token:sessionStorage.getItem('nd_token')||'', hosts:[], jobs:[], catalog:{}, capabilities:{secure_password_storage:false}, section:'dashboard', activeJob:null, hostPanel:null, pendingFingerprint:null, loading:false, lastSnapshot:null,versionMismatchShown:false,setupFlowId:null,setupFirewallStatus:'unknown',setupFirewallBusy:false,setupFailedFirewallRules:[]};
 
@@ -96,6 +96,7 @@ function chip(job){
  return `<span class="chip ${cls}">${escapeHtml(jobLabel(job))}</span>`;
 }
 const symbol={"3x-ui":"▣","3x-ui-https":"🔒","sing-box":"⬡","hysteria2":"ϟ","wg-easy":"◈","s-ui":"⬡","s-ui-https":"🔒","dockge":"▣","hiddify":"▣"};
+symbol['s-ui-update']=symbol['s-ui'];
 // Single source of truth: public projects, excluding internal upgrade recipes.
 function catalogProjects(catalog){return Object.entries(catalog||{}).filter(([,project])=>project&&!project.internal);}
 const projectGrid=el('#project-grid');
@@ -824,15 +825,46 @@ async function showExistingSui(id,known=null){
    dialog(modalHead('S-UI · 已安装面板')+
      '<section class="xui-existing"><div class="xui-existing-state"><span class="chip success">已安装 · 运行正常</span><span class="chip">'+
      (secure?'已验证 HTTPS':'仅 VPS 本机访问')+'</span></div>'+
-     '<h3>S-UI 已安装，无需重复部署</h3>'+accessNote+credentials+
+     '<h3>S-UI 已安装，无需重复部署</h3>'+
+     '<div id="sui-update-status" class="modal-tip" data-host="'+id+'" aria-live="polite"></div>'+accessNote+credentials+
      '<p class="helptext">初始账号和密码仅在主动查看时从 VPS 读取，不写任务日志；如已在 S-UI 修改密码，请使用当前密码。管理地址建议限制为固定管理 IP。</p>'+
      '<div class="modal-actions"><button type="button" class="btn subtle" data-action="back-host" data-id="'+id+'">返回服务器</button>'+upgrade+'</div></section>');
+   void checkSuiUpdate(id);
  }catch(err){
    dialog(modalHead('S-UI · 无法读取面板信息')+
      '<div class="modal-tip warning">'+escapeHtml(err.message)+'</div>'+
      '<div class="modal-actions"><button type="button" class="btn subtle" data-action="back-host" data-id="'+id+'">返回</button></div>');
    toast(err.message,true);
  }
+}
+async function checkSuiUpdate(id){
+ const target=el('#sui-update-status');
+ if(!target||Number(target.dataset.host)!==id)return;
+ target.textContent='正在检查 S-UI 版本更新…';
+ try{
+   const update=await api(`/hosts/${id}/s-ui/update`);
+   if(!target.isConnected)return;
+   if(update.status==='unavailable'){
+     target.textContent='当前安装未通过自动更新检查';
+     return;
+   }
+   const installed=escapeHtml(update.installed_version);
+   target.innerHTML=update.status==='available'
+     ? `<strong>S-UI ${escapeHtml(update.latest_version)} 可用</strong><p>当前版本 ${installed}。升级时服务会短暂停止。</p>
+         <button type="button" class="btn primary" data-action="sui-update-plan" data-id="${id}">更新 S-UI →</button>`
+     : `当前 S-UI ${installed} · 暂无可用更新`;
+ }catch(err){
+   if(target.isConnected)target.innerHTML=`<p>${escapeHtml(err.message)}</p><button type="button" class="btn subtle" data-action="sui-update-check" data-id="${id}">重试检查</button>`;
+ }
+}
+async function createSuiUpdatePlan(id){
+ const pending=state.jobs.find(job=>job.host_id===id&&job.project==='s-ui-update'&&
+   ['planned','queued','running'].includes(job.status)&&!planNeedsUpdate(job));
+ if(pending){showJob(pending.id);return;}
+ const job=await api('/jobs',{method:'POST',body:JSON.stringify({host_id:id,project:'s-ui-update'})});
+ await loadAll(true);
+ if(!state.jobs.some(item=>item.id===job.id))state.jobs.unshift(job);
+ showJob(job.id);
 }
 async function suiUpgrade(id){
  const existing=state.jobs.find(j=>j.project==='s-ui-https'&&j.host_id===id&&
@@ -1477,7 +1509,9 @@ function showJob(id, keepLogOpen=false){
    <pre id="task-log" class="pre" tabindex="0">${escapeHtml(job.logs||'暂无执行日志')}</pre>
  </details>`;
  const releaseVersion=p.options?.sui_release?.version;
- let html=modalHead(`${p.name} · 部署任务`)+`<div class="toolbar">${chip(job)}<span class="chip">${escapeHtml(host?.name||p.hostname)}</span>${p.options?.panel_port?`<span class="chip">${escapeHtml(p.options.panel_port)} / TCP</span>`:''}${releaseVersion?`<span class="chip">S-UI ${escapeHtml(releaseVersion)}</span>`:''}</div>`;
+ const updatingSui=job.project==='s-ui-update';
+ const versionLabel=updatingSui?`${p.options.installed_version} → ${releaseVersion}`:releaseVersion;
+ let html=modalHead(`${p.name} · ${updatingSui?'更新任务':'部署任务'}`)+`<div class="toolbar">${chip(job)}<span class="chip">${escapeHtml(host?.name||p.hostname)}</span>${p.options?.panel_port?`<span class="chip">${escapeHtml(p.options.panel_port)} / TCP</span>`:''}${releaseVersion?`<span class="chip">S-UI ${escapeHtml(versionLabel)}</span>`:''}</div>`;
  if(stale)html+='<div class="modal-tip warning">此任务属于服务器重装前的系统。旧登录信息和审批计划已失效，必须重新检测并创建新的部署方案。</div>';
  if(p.issues.length&&!isExistingXuiPlan(job)&&!existingHiddify)html+=`<div class="modal-tip warning">${p.issues.map(escapeHtml).join('；')}</div>`;
  if(existingHiddify&&inspectHiddify)html+='<div class="modal-tip">检测到 Hiddify 安装文件。请检查服务的当前运行状态。</div>';
@@ -1513,7 +1547,7 @@ function showJob(id, keepLogOpen=false){
    html+=`<div class="plan-overview"><h3>${job.project==='3x-ui-https'?'继续配置已安装的 3X-UI HTTPS（不重装）':job.project==='s-ui-https'?'继续配置已安装的 S-UI HTTPS（不重装）':job.project==='s-ui'&&p.options?.access_mode==='https'?'一键安装 S-UI 并申请 IP/域名证书':npmPlan?`安装 ${escapeHtml(p.name)}（无需申请证书，由 NPM 统一 HTTPS）`:xuiHttps?'一键安装 3X-UI 并配置 HTTPS':'准备部署 '+escapeHtml(p.name)}</h3>
      <p>目标：${escapeHtml(host?.hostname||p.hostname)} · ${p.steps.length} 个受控执行阶段 · 风险：${escapeHtml(p.risk)}</p>
      ${localPanel?'<p>管理面板通过 SSH 隧道访问。</p>':''}
-     ${dockerNote}${dockgePublicNote}${npmNote}${publicXuiNote}<div class="modal-tip warning">${dedicatedHiddify?'请确认这是已备份的专用 VPS。Hiddify 会修改系统和本机防火墙，使用 80/443；域名与证书在安装后由 Hiddify 配置。':'审批一次后将执行已固定的安装步骤；包括 APT 依赖处理、证书签发（如果需要）和所需的本机 UFW 端口规则。云厂商安全组仍需另行放行；建议先备份 VPS。'}</div></div>
+     ${dockerNote}${dockgePublicNote}${npmNote}${publicXuiNote}<div class="modal-tip warning">${updatingSui?'确认后将短暂停止 S-UI 以迁移数据库，并验证原访问入口。请避开正在使用的时段。':dedicatedHiddify?'请确认这是已备份的专用 VPS。Hiddify 会修改系统和本机防火墙，使用 80/443；域名与证书在安装后由 Hiddify 配置。':'审批一次后将执行已固定的安装步骤；包括 APT 依赖处理、证书签发（如果需要）和所需的本机 UFW 端口规则。云厂商安全组仍需另行放行；建议先备份 VPS。'}</div></div>
      <form id="approve-form"><div class="modal-actions plan-primary-actions">
        <button type="button" class="btn subtle" data-action="regenerate-plan" data-id="${escapeHtml(job.id)}">重新检测方案</button>
        <button type="button" class="btn ghost" data-action="close-modal">暂不部署</button>
@@ -1547,6 +1581,7 @@ function showJob(id, keepLogOpen=false){
        ${job.project==='3x-ui'&&!stale&&['completed','partial'].includes(job.status)&&!postInstallSshIssue?`<button class="btn primary" data-action="installed-xui" data-id="${job.host_id}">查看面板信息</button>${(p.options?.access_mode==='https'&&job.status==='completed')||p.options?.access_mode==='npm'||state.jobs.some(x=>x.project==='3x-ui-https'&&x.plan.options?.source_job_id===job.id&&['completed','queued','running'].includes(x.status))?'':`<button class="btn subtle" data-action="xui-upgrade" data-id="${escapeHtml(job.id)}">继续完成 HTTPS</button>`}`:''}
        ${job.project==='s-ui'&&!stale&&['completed','partial'].includes(job.status)?`<button class="btn primary" data-action="installed-sui" data-id="${job.host_id}">查看 S-UI 面板信息</button>${job.status==='partial'||(!['https','npm'].includes(p.options?.access_mode))?`<button class="btn subtle" data-action="sui-upgrade" data-id="${job.host_id}">继续完成 HTTPS</button>`:''}`:''}
        ${job.project==='s-ui-https'&&!stale&&job.status==='completed'?`<button class="btn primary" data-action="installed-sui" data-id="${job.host_id}">查看 S-UI HTTPS 面板</button>`:''}
+       ${updatingSui&&!stale&&['completed','failed','interrupted'].includes(job.status)?`<button class="btn primary" data-action="installed-sui" data-id="${job.host_id}">查看 S-UI 状态</button>`:''}
        ${['dockge','dockge-access'].includes(job.project)&&!stale&&job.status==='completed'?`<button class="btn primary" data-action="installed-dockge" data-id="${job.host_id}">${p.name==='Dockge'?'查看旧版 Dockge 状态':'查看 Dockge Apps 面板信息'}</button>`:''}
        ${job.project==='s-ui-https'&&job.status==='failed'?`<button class="btn subtle" data-action="regenerate-plan" data-id="${escapeHtml(job.id)}">修复后重新生成 S-UI HTTPS 方案</button>`:''}
        ${job.project==='3x-ui-https'&&!stale&&job.status==='completed'?`<button class="btn primary" data-action="installed-xui" data-id="${job.host_id}">查看 HTTPS 面板信息</button>`:''}
@@ -1934,7 +1969,7 @@ document.addEventListener('click',async e=>{
  const t=e.target.closest('[data-action],[data-nav]');if(!t)return;
  if(t.dataset.nav){go(t.dataset.nav);return;}
  const id=t.dataset.id,act=t.dataset.action;
- const asyncActions=new Set(['installed-xui','installed-sui','hiddify-job-status','sui-upgrade','existing-xui-https','xui-public-http','install-new-xui','fingerprint','trust','preflight','host-check','setup-firewall','server-install','confirm-delete-job','diagnose','regenerate-plan','xui-upgrade','xui-access','copy-xui-url','copy-xui-username','copy-xui-password','copy-xui-tunnel','codex-settings','codex-connect','codex-cancel','codex-disconnect','codex-refresh']);
+ const asyncActions=new Set(['installed-xui','installed-sui','hiddify-job-status','sui-upgrade','sui-update-plan','sui-update-check','existing-xui-https','xui-public-http','install-new-xui','fingerprint','trust','preflight','host-check','setup-firewall','server-install','confirm-delete-job','diagnose','regenerate-plan','xui-upgrade','xui-access','copy-xui-url','copy-xui-username','copy-xui-password','copy-xui-tunnel','codex-settings','codex-connect','codex-cancel','codex-disconnect','codex-refresh']);
  if(t.dataset.busy==='1')return;
  const busy=asyncActions.has(act)||act==='apply-ufw-toggle';
  if(busy){t.dataset.busy='1';t.disabled=true;t.classList.add('is-loading');t.setAttribute('aria-busy','true');}
@@ -1959,6 +1994,8 @@ document.addEventListener('click',async e=>{
   else if(act==='copy-dockge-url')await copyXuiField('dockge-url','Dockge Apps 管理地址');
   else if(act==='copy-dockge-tunnel')await copyXuiField('dockge-tunnel','Dockge Apps SSH 隧道命令');
   else if(act==='sui-upgrade')await suiUpgrade(Number(id));
+  else if(act==='sui-update-plan')await createSuiUpdatePlan(Number(id));
+  else if(act==='sui-update-check')await checkSuiUpdate(Number(id));
   else if(act==='toggle-sui-password'){const field=el('#sui-password');if(field)field.type=field.type==='password'?'text':'password';}
   else if(act==='copy-sui-url')await copyXuiField('sui-url','S-UI 面板地址');
   else if(act==='copy-sui-username')await copyXuiField('sui-username','S-UI 管理员用户名');

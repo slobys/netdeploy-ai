@@ -51,9 +51,16 @@ for (const selector of ['#modal-content','#modal','#login','#refresh','#logout',
 const modal = made.get('#modal-content');
 const fingerprintTarget = makeElement();
 const approveForm = makeElement();
+const suiUpdateTarget = makeElement();
 const document = {
   createElement() { return makeElement(); },
   querySelector(selector) {
+    if (selector === '#sui-update-status') {
+      const match=modal.innerHTML.match(/id="sui-update-status"[^>]+data-host="(\d+)"/);
+      if(!match)return null;
+      suiUpdateTarget.dataset.host=match[1];
+      return suiUpdateTarget;
+    }
     if (selector === '#fingerprint-data') {
       return modal.innerHTML.includes('id="fingerprint-data"') ? fingerprintTarget : null;
     }
@@ -117,7 +124,7 @@ let fingerprintRequests = 0;
 let planCreations = 0;
 let xuiStatus = {installed:false,service:'absent',managed:false,port:null,access_mode:'unavailable'};
 let returnedJobs=null;
-let runtimeVersion='0.3.51';
+let runtimeVersion='0.3.52';
 let xuiReadRequests=0;
 let suiReadRequests=0;
 let suiStatus={installed:false,service:'absent',managed:false,access_mode:'unavailable'};
@@ -251,6 +258,9 @@ const context = vm.createContext({
     }
     if(url==='/api/hosts/1/s-ui'){
       return {ok:true,status:200,json:async()=>suiStatus};
+    }
+    if(url==='/api/hosts/1/s-ui/update'){
+      return {ok:true,status:200,json:async()=>({status:'available',installed_version:'v1.6.6',latest_version:'v1.6.9'})};
     }
     if(url==='/api/hosts/1/s-ui/access'){
       suiReadRequests++;
@@ -431,9 +441,9 @@ function fingerprintFor(label) {
   await evaluate('loadAll(true)');
   assert(made.get('.tag.alpha').textContent.includes('版本不一致'));
   assert(made.get('.tag.alpha').textContent.includes('0.3.8'));
-  runtimeVersion='0.3.51';
+  runtimeVersion='0.3.52';
   await evaluate('loadAll(true)');
-  assert(made.get('.tag.alpha').textContent==='ALPHA v0.3.51');
+  assert(made.get('.tag.alpha').textContent==='ALPHA v0.3.52');
   returnedJobs=null;
   evaluate("state.token=''");
 
@@ -653,11 +663,14 @@ function fingerprintFor(label) {
   // must show read-only localhost access rather than reinstall or expose HTTP.
   suiStatus={installed:true,service:'active',managed:true,port:2095,access_mode:'local'};
   await evaluate("createHostPlan(1,'s-ui')");
+  await new Promise(setImmediate);
   assert(modal.innerHTML.includes('S-UI 已安装，无需重复部署'));
   assert(modal.innerHTML.includes('id="sui-url"'));
   assert(modal.innerHTML.includes('id="sui-password" type="password"'));
   assert(modal.innerHTML.includes('SSH 隧道命令'));
   assert(modal.innerHTML.includes('data-action="sui-upgrade"'), 'Existing S-UI must offer a HTTPS-only upgrade');
+  assert(suiUpdateTarget.innerHTML.includes('v1.6.9 可用'), 'Opening S-UI checks for a newer release');
+  assert(suiUpdateTarget.innerHTML.includes('data-action="sui-update-plan"'));
   assert.equal(suiReadRequests,1);
   assert.equal(planCreations,0,'S-UI already installed must never be reinstalled');
   suiStatus={installed:true,service:'active',managed:true,port:2095,access_mode:'https',identity:'panel.example.com'};

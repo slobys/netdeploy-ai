@@ -42,6 +42,7 @@ from .xui_existing import (status_script, parse_status, public_access_script, di
 from .s_ui import (PORT as SUI_PORT, STATUS as SUI_STATUS_SCRIPT, ACCESS as SUI_ACCESS_SCRIPT,
                    parse_status as parse_sui_status, parse_access as parse_sui_access,
                    latest_release as latest_sui_release)
+from .sui_update import CHECK as SUI_UPDATE_CHECK, parse_check as parse_sui_update_check, version_key as sui_version_key
 from .dockge import (PORT as DOCKGE_PORT, STATUS as DOCKGE_STATUS_SCRIPT,
                      parse_status as parse_dockge_status, local_access as dockge_local_access)
 
@@ -68,7 +69,7 @@ async def native_codex_lifespan(_application: FastAPI):
         stop_native_codex()
 
 
-app = FastAPI(title="NetDeploy AI", version="0.3.51",
+app = FastAPI(title="NetDeploy AI", version="0.3.52",
               lifespan=native_codex_lifespan)
 LOCAL_AUTO_LOGIN = os.getenv("NETDEPLOY_LOCAL_AUTO_LOGIN", "0") == "1"
 
@@ -261,7 +262,7 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": "0.3.51", "security": "local-only"}
+    return {"ok": True, "version": "0.3.52", "security": "local-only"}
 
 
 @app.get("/api/local-session")
@@ -554,6 +555,33 @@ def sui_status(id: int):
     return read_existing_sui(find_host(id))
 
 
+def read_sui_update_state(host: dict) -> dict | None:
+    if not executor.credential_ready(host):
+        raise ValueError("SSH 登录凭据不可用，请先验证 VPS")
+    return parse_sui_update_check(executor.run(host, SUI_UPDATE_CHECK, timeout=35))
+
+
+def resolve_sui_release(arch: str) -> dict:
+    try:
+        return latest_sui_release(arch)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, detail="暂时无法从 GitHub 获取可校验的 S-UI 最新正式版，请稍后重试") from exc
+
+
+@app.get("/api/hosts/{id}/s-ui/update", dependencies=[Depends(authorized)])
+def sui_update_status(id: int):
+    try:
+        state = read_sui_update_state(find_host(id))
+    except (SSHError, ValueError) as exc:
+        raise HTTPException(422, detail="无法通过 SSH 核验 S-UI 的运行版本，请稍后重试") from exc
+    if state is None:
+        return {"status": "unavailable"}
+    latest = resolve_sui_release(state["arch"])["version"]
+    available = sui_version_key(latest) > sui_version_key(state["version"])
+    return {"status": "available" if available else "current",
+            "installed_version": state["version"], "latest_version": latest}
+
+
 @app.get("/api/hosts/{id}/s-ui/access", dependencies=[Depends(authorized)])
 def sui_access(id: int):
     """Explicit user action; no credentials in stored plan, task logs or AI."""
@@ -772,7 +800,13 @@ def check_plan_target(host: dict, expected: dict):
 def deployment_preflight(host: dict, project: str) -> dict:
     if project == "hiddify":
         return executor.preflight(host, include_hiddify=True)
-    return executor.preflight(host)
+    facts = executor.preflight(host)
+    if project == "s-ui-update":
+        state = read_sui_update_state(host)
+        if state is None or state["arch"] != facts.get("ARCH"):
+            raise ValueError("仅支持已验证、由 NetDeploy 管理并正常运行的 S-UI")
+        return {**facts, "SUI_UPDATE_VERSION": state["version"], "SUI_UPDATE_MODE": state["mode"]}
+    return facts
 
 
 def create_deployment_plan(body: NewJob, *, expected_host: dict | None = None):
@@ -829,6 +863,14 @@ def create_deployment_plan(body: NewJob, *, expected_host: dict | None = None):
         options = {"access_mode": access_mode}
         if access_mode == "https":
             options.update(tls_options(host))
+    elif body.project == "s-ui-update":
+        if body.panel_port is not None or body.access_mode or body.source_job_id:
+            raise HTTPException(422, detail="S-UI 版本更新使用当前面板的访问设置")
+        installed = facts["SUI_UPDATE_VERSION"]
+        latest = resolve_sui_release(facts["ARCH"])
+        if sui_version_key(latest["version"]) <= sui_version_key(installed):
+            raise HTTPException(409, detail="S-UI 当前已经是最新正式版")
+        options = {"installed_version": installed, "access_mode": facts["SUI_UPDATE_MODE"], "sui_release": latest}
     elif body.project == "s-ui-https":
         if body.panel_port is not None or body.access_mode:
             raise HTTPException(status_code=422, detail="已安装 S-UI HTTPS 续接不允许覆盖端口或访问模式")
@@ -926,7 +968,7 @@ def create_deployment_plan(body: NewJob, *, expected_host: dict | None = None):
         raise HTTPException(status_code=422, detail="证书标识、端口或部署参数不合法") from exc
     if body.project == "s-ui" and plan["executable"]:
         try:
-            release = latest_sui_release(host["facts"]["ARCH"])
+            release = resolve_sui_release(host["facts"]["ARCH"])
             plan = build_plan(body.project, host["facts"], {**plan["options"], "sui_release": release})
         except (OSError, ValueError) as exc:
             raise HTTPException(status_code=503, detail="暂时无法从 GitHub 获取可校验的 S-UI 最新正式版，请稍后重试") from exc

@@ -6,7 +6,8 @@ GOOD = {"OS_ID":"debian", "ARCH":"x86_64", "UID":"0", "FREE_KB":"3000000", "DOCK
 
 
 def test_catalog_has_known_projects():
-    assert set(CATALOG) == {"3x-ui", "3x-ui-https", "sing-box", "hysteria2", "wg-easy", "s-ui", "s-ui-https", "dockge", "dockge-access", "3x-ui-http", "hiddify"}
+    assert set(CATALOG) == {"3x-ui", "3x-ui-https", "sing-box", "hysteria2", "wg-easy", "s-ui", "s-ui-https", "s-ui-update", "dockge", "dockge-access", "3x-ui-http", "hiddify"}
+    assert CATALOG["s-ui-update"]["internal"] is True
 
 
 def test_supported_recipes_executable():

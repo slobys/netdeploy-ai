@@ -15,6 +15,7 @@ from .xui_public_http import http_upgrade_steps
 from .https_upgrade import identify, https_steps, tls_family, is_ipv6_identity
 from .s_ui import steps as sui_steps, validate_release as validate_sui_release
 from .sui_https import https_steps as sui_https_steps
+from .sui_update import update_steps as sui_update_steps
 from .dockge import VERSION as DOCKGE_VERSION, steps as dockge_steps, reconfigure_steps as dockge_reconfigure_steps, validate_port as dockge_validate_port
 from .docker_runtime import setup_mode as docker_setup_mode, extra_steps as docker_extra_steps
 from .hiddify import BLOCKERS as HIDDIFY_BLOCKERS, steps as hiddify_steps
@@ -56,6 +57,13 @@ CATALOG = {
         "risk": "高", "docs": "https://github.com/alireza0/s-ui",
         "summary": "只升级已安装的受管理 S-UI HTTPS，不覆盖软件或更改订阅端口。",
         "requires": ["受管理且本机监听的 S-UI", "公网 IPv4/域名", "TCP 80 ACME 入站", "Certbot 自动续期", "云安全组 TCP 2095"],
+    },
+    "s-ui-update": {
+        "name": "S-UI 版本更新", "subtitle": "备份并原位升级已安装的 S-UI",
+        "category": "面板", "icon": "layers", "deployment": "install", "internal": True,
+        "risk": "高", "docs": "https://github.com/alireza0/s-ui/releases",
+        "summary": "备份原二进制和数据库，用已校验的新版本迁移并验证原访问入口。",
+        "requires": ["由 NetDeploy 管理且正在运行的 S-UI", "Debian/Ubuntu、root、systemd", "可访问 GitHub Releases"],
     },
     "sing-box": {
         "name": "sing-box", "subtitle": "通用网络代理内核", "category": "核心",
@@ -236,15 +244,20 @@ def compatibility(project: str, facts: dict[str, Any], options: dict | None = No
         expected = "yes" if project in {"3x-ui-https", "3x-ui-http"} else "no"
         if facts.get("XUI_PRESENT") != expected:
             issues.append("管理端监听变更要求已安装 x-ui，且已完成冲突检测" if project in {"3x-ui-https", "3x-ui-http"} else "已存在 x-ui 安装，或尚未完成新版 x-ui 冲突检测；禁止覆盖")
-    if project in {"s-ui", "s-ui-https"}:
+    if project in {"s-ui", "s-ui-https", "s-ui-update"}:
         if os_id not in {"debian", "ubuntu"}:
             issues.append("S-UI 自动安装目前仅对 Debian/Ubuntu 开放")
         if arch not in {"x86_64", "aarch64", "arm64"}:
             issues.append("S-UI 目前只支持 x86_64/arm64")
         if facts.get("SYSTEMD") != "yes" or facts.get("SS_AVAILABLE") != "yes":
             issues.append("S-UI 安装需要 systemd 和 ss 端口检测")
-        if facts.get("SUI_PRESENT") != ("yes" if project == "s-ui-https" else "no"):
-            issues.append("S-UI HTTPS 需要已安装并完成冲突检测的面板" if project == "s-ui-https" else "已有 S-UI 或尚未完成冲突检查；禁止覆盖已安装程序")
+        if facts.get("SUI_PRESENT") != ("no" if project == "s-ui" else "yes"):
+            issues.append("已有 S-UI 或尚未完成冲突检查；禁止覆盖已安装程序" if project == "s-ui" else "需要已安装并通过检查的 S-UI")
+        if project == "s-ui-update" and options and (
+            facts.get("SUI_UPDATE_VERSION") != options.get("installed_version")
+            or facts.get("SUI_UPDATE_MODE") != options.get("access_mode")
+        ):
+            issues.append("S-UI 当前版本或访问方式已经变化，请重新检查更新")
     if project == "sing-box" and os_id not in {"debian", "ubuntu"}:
         issues.append("自动安装 sing-box 暂仅覆盖 Debian/Ubuntu APT 环境")
     if project == "wg-easy":
@@ -297,7 +310,7 @@ def compatibility(project: str, facts: dict[str, Any], options: dict | None = No
                   100_000 if project == "dockge-access" else
                   (4_000_000 if docker_setup_mode(facts) == "fresh" else 3_000_000)
                   if project == "dockge" else
-                  600_000 if project in {"3x-ui", "s-ui"} else 400_000)
+                  600_000 if project in {"3x-ui", "s-ui", "s-ui-update"} else 400_000)
     if not str(facts.get("FREE_KB", "")).isdigit():
         issues.append("无法确认根分区可用空间")
     elif int(facts["FREE_KB"]) < minimum_kb:
@@ -366,6 +379,10 @@ def build_plan(project: str, facts: dict[str, Any], options: dict | None = None)
         if set(options) != {"panel_port"}:
             raise ValueError("HTTP 公网升级仅允许填写已核验的面板端口")
         options = {"panel_port": validate_port(options["panel_port"])}
+    elif project == "s-ui-update":
+        if set(options) != {"installed_version", "access_mode", "sui_release"}:
+            raise ValueError("S-UI 更新方案参数不完整")
+        options["sui_release"] = validate_sui_release(options["sui_release"])
     elif project in {"s-ui", "s-ui-https"}:
         release = None
         if project == "s-ui" and "sui_release" in options:
@@ -457,6 +474,8 @@ def build_plan(project: str, facts: dict[str, Any], options: dict | None = None)
             steps += sui_https_steps(options["tls_identity"], options.get("ssh_ipv4"), options.get("ssh_ipv6"))
     elif runnable and project == "s-ui-https":
         steps = sui_https_steps(options["tls_identity"], options.get("ssh_ipv4"), options.get("ssh_ipv6"))
+    elif runnable and project == "s-ui-update":
+        steps = sui_update_steps(facts["ARCH"], options["installed_version"], options["access_mode"], options["sui_release"])
     elif runnable and project == "sing-box":
         steps = SINGBOX_STEPS
     elif runnable and project == "wg-easy":
@@ -490,6 +509,11 @@ def build_plan(project: str, facts: dict[str, Any], options: dict | None = None)
                 "不会覆盖已有 S-UI；如果失败可能留下需要人工检查的部分目录/服务，不应直接重复执行安装",
             ],
             "s-ui-https": ["仅为已安装且本机运行的受管理 S-UI 签发 IP/域名证书，不重复下载或安装面板", "先验证公网 IPv4 / DNS A 与 TCP 80 可达；IP 证书自动使用独立 Certbot 5.8.0 + 续期定时器，域名使用系统 Certbot",  "HTTPS 配置或验证失败自动恢复 127.0.0.1:2095；订阅 2096 始终本机访问", "需要云厂商手动设置 TCP 2095 入站管理 IP 白名单"],
+            "s-ui-update": [
+                "升级需要短暂停止 S-UI 服务，请避开正在使用的时段",
+                "先校验官方发行包，再迁移数据库副本并核对管理员和访问配置",
+                "通过原访问方式验收后保留原二进制和数据库的受保护备份。失败时尝试恢复，备份路径可在任务日志查看",
+            ],
             "sing-box": ["安装的是内核，不会自动配置对外监听或打开端口", "APT 仓库密钥来自官方 HTTPS 地址，初版尚未固定密钥指纹", "APT 变更不会自动回滚"],
             "dockge": [
                 f"从用户二开项目 slobys/dockge-apps 固定 Git 提交构建 {DOCKGE_VERSION}；并非直接使用原版镜像",
