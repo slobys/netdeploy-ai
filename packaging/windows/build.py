@@ -14,7 +14,7 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
-VERSION = "0.3.50"
+VERSION = "0.3.51"
 PYTHON_VERSION = "3.13.17"
 PYTHON_SHA256 = "9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38"
 SSH_VERSION = "10.4.0.0p1-Preview"
@@ -22,7 +22,11 @@ SSH_SHA256 = "b67ff8becd203502190ec42ac7787c24c2cd3325ed7700485fe7a1c83d2a7957"
 INNO_SHA256 = "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
 WEBVIEW_VERSION = "1.0.4314.35"
 WEBVIEW_SHA256 = "90778deb1b77e36292828b4b5833c9255c27533f40e0ddd55891ae718944edc4"
-WEBVIEW_SETUP_SHA256 = "cf2f2445fef0c5c14e372045f84998771eeb8bb01d59be4afd00692fa160082e"
+WEBVIEW_SETUP_URL = (
+    "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/"
+    "9b528ab8-af1b-4197-aff0-5f4ef619d36e/MicrosoftEdgeWebview2Setup.exe"
+)
+WEBVIEW_SETUP_SHA256 = "32b9a5803be0d338b20f3faf9bd0932bead82320158c03d3807eddca081494b4"
 
 
 def download(url: str, path: Path, digest: str) -> Path:
@@ -104,7 +108,7 @@ def main():
         downloads / "webview2-sdk.nupkg", WEBVIEW_SHA256,
     )
     bootstrapper = download(
-        "https://go.microsoft.com/fwlink/p/?LinkId=2124703",
+        WEBVIEW_SETUP_URL,
         downloads / "MicrosoftEdgeWebview2Setup.exe", WEBVIEW_SETUP_SHA256,
     )
     shutil.copyfile(bootstrapper, bundle / bootstrapper.name)
