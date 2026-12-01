@@ -128,7 +128,7 @@ let fingerprintRequests = 0;
 let planCreations = 0;
 let xuiStatus = {installed:false,service:'absent',managed:false,port:null,access_mode:'unavailable'};
 let returnedJobs=null;
-let runtimeVersion='0.3.53';
+let runtimeVersion='0.3.54';
 let xuiReadRequests=0;
 let suiReadRequests=0;
 let suiStatus={installed:false,service:'absent',managed:false,access_mode:'unavailable'};
@@ -449,9 +449,9 @@ function fingerprintFor(label) {
   await evaluate('loadAll(true)');
   assert(made.get('.tag.alpha').textContent.includes('版本不一致'));
   assert(made.get('.tag.alpha').textContent.includes('0.3.8'));
-  runtimeVersion='0.3.53';
+  runtimeVersion='0.3.54';
   await evaluate('loadAll(true)');
-  assert(made.get('.tag.alpha').textContent==='ALPHA v0.3.53');
+  assert(made.get('.tag.alpha').textContent==='ALPHA v0.3.54');
   returnedJobs=null;
   evaluate("state.token=''");
 
@@ -691,8 +691,8 @@ function fingerprintFor(label) {
     'S-UI must preserve the current NetDeploy page when opening its management link');
   assert(!modal.innerHTML.includes('SSH 隧道命令'));
   assert.equal(suiReadRequests,2);
-  for(const action of ['copy-sui-cert-path','copy-sui-key-path']){
-    assert(modal.innerHTML.includes('data-action="'+action+'"'));
+  for(const [action, label] of [['copy-sui-cert-path','复制证书路径'],['copy-sui-key-path','复制私钥路径']]){
+    assert(modal.innerHTML.includes('data-action="'+action+'">'+label+'</button>'));
     const button=makeElement();
     button.dataset.action=action;
     button.closest=()=>button;

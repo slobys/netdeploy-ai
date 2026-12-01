@@ -1,6 +1,6 @@
-/* NetDeploy AI v0.3.53 – no external JavaScript, no generated remote shell. */
+/* NetDeploy AI v0.3.54 – no external JavaScript, no generated remote shell. */
 const el = (s) => document.querySelector(s);
-const CLIENT_VERSION = '0.3.53';
+const CLIENT_VERSION = '0.3.54';
 const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const state = {token:sessionStorage.getItem('nd_token')||'', hosts:[], jobs:[], catalog:{}, capabilities:{secure_password_storage:false}, section:'dashboard', activeJob:null, hostPanel:null, pendingFingerprint:null, loading:false, lastSnapshot:null,versionMismatchShown:false,setupFlowId:null,setupFirewallStatus:'unknown',setupFirewallBusy:false,setupFailedFirewallRules:[]};
 
@@ -720,9 +720,9 @@ async function showExistingDockge(id,known=null){
    const access=await api('/hosts/'+id+'/dockge/access');
    const direct=access.access_mode==='public'&&access.direct_url;
    const actual=direct||access.local_url;
-   const row=(label,field,value,action,copyLabel='复制')=>'<div class="xui-info-row"><label for="'+field+'">'+label+'</label>'+
+   const row=(label,field,value,action)=>'<div class="xui-info-row"><label>'+label+'</label>'+
      '<input id="'+field+'" readonly autocomplete="off" value="'+escapeHtml(value)+'"/>'+
-     '<button type="button" class="btn subtle" data-action="'+action+'">'+copyLabel+'</button></div>';
+     '<button type="button" class="btn subtle" data-action="'+action+'">复制</button></div>';
    dialog(modalHead('Dockge Apps · 管理面板')+
      '<section class="xui-existing"><div class="xui-existing-state"><span class="chip success">已安装 · 正常运行</span>'+
      '<span class="chip">'+escapeHtml(access.port)+'/TCP · '+(direct?'服务器 IP 直连':'仅 SSH 隧道')+'</span></div>'+
@@ -804,9 +804,9 @@ async function showExistingSui(id,known=null){
      return;
    }
    const details=await api('/hosts/'+id+'/s-ui/access');
-   const row=(label,field,value,action)=>'<div class="xui-info-row"><label>'+label+'</label>'+
+   const row=(label,field,value,action,copyLabel='复制')=>'<div class="xui-info-row"><label for="'+field+'">'+label+'</label>'+
      '<input id="'+field+'" readonly autocomplete="off" value="'+escapeHtml(value)+'"/>'+
-     '<button type="button" class="btn subtle" data-action="'+action+'">复制</button></div>';
+     '<button type="button" class="btn subtle" data-action="'+action+'">'+copyLabel+'</button></div>';
    const url=details.direct_url||details.local_url;
    const credentials='<div class="xui-info-grid">'+
       row(secure?'可信 HTTPS 面板地址':'本地面板地址','sui-url',url,'copy-sui-url')+
@@ -833,8 +833,8 @@ async function showExistingSui(id,known=null){
      '<section class="xui-existing"><div class="xui-existing-state"><span class="chip success">已安装 · 运行正常</span><span class="chip">'+
      (secure?'已验证 HTTPS':'仅 VPS 本机访问')+'</span></div>'+
      '<h3>S-UI 已安装，无需重复部署</h3>'+
-     '<div id="sui-update-status" class="modal-tip" data-host="'+id+'" aria-live="polite"></div>'+accessNote+credentials+
-     '<p class="helptext">初始账号和密码仅在主动查看时从 VPS 读取，不写任务日志；如已在 S-UI 修改密码，请使用当前密码。管理地址建议限制为固定管理 IP。</p>'+certificate+
+     '<div id="sui-update-status" class="modal-tip" data-host="'+id+'" aria-live="polite"></div>'+accessNote+certificate+credentials+
+     '<p class="helptext">初始账号和密码仅在主动查看时从 VPS 读取，不写任务日志；如已在 S-UI 修改密码，请使用当前密码。管理地址建议限制为固定管理 IP。</p>'+
      '<div class="modal-actions"><button type="button" class="btn subtle" data-action="back-host" data-id="'+id+'">返回服务器</button>'+upgrade+'</div></section>');
    void checkSuiUpdate(id);
  }catch(err){
