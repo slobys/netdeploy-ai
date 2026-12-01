@@ -55,10 +55,6 @@ const suiUpdateTarget = makeElement();
 const document = {
   createElement() { return makeElement(); },
   querySelector(selector) {
-    if (selector === '#sui-cert-path' || selector === '#sui-key-path') {
-      const input = modal.innerHTML.match(new RegExp('id="' + selector.slice(1) + '"[^>]* value="([^"]+)"'));
-      return input ? {value:input[1]} : null;
-    }
     if (selector === '#sui-update-status') {
       const match=modal.innerHTML.match(/id="sui-update-status"[^>]+data-host="(\d+)"/);
       if(!match)return null;
@@ -128,7 +124,7 @@ let fingerprintRequests = 0;
 let planCreations = 0;
 let xuiStatus = {installed:false,service:'absent',managed:false,port:null,access_mode:'unavailable'};
 let returnedJobs=null;
-let runtimeVersion='0.3.54';
+let runtimeVersion='0.3.55';
 let xuiReadRequests=0;
 let suiReadRequests=0;
 let suiStatus={installed:false,service:'absent',managed:false,access_mode:'unavailable'};
@@ -449,9 +445,9 @@ function fingerprintFor(label) {
   await evaluate('loadAll(true)');
   assert(made.get('.tag.alpha').textContent.includes('版本不一致'));
   assert(made.get('.tag.alpha').textContent.includes('0.3.8'));
-  runtimeVersion='0.3.54';
+  runtimeVersion='0.3.55';
   await evaluate('loadAll(true)');
-  assert(made.get('.tag.alpha').textContent==='ALPHA v0.3.54');
+  assert(made.get('.tag.alpha').textContent==='ALPHA v0.3.55');
   returnedJobs=null;
   evaluate("state.token=''");
 
@@ -677,8 +673,8 @@ function fingerprintFor(label) {
   assert(modal.innerHTML.includes('id="sui-password" type="password"'));
   assert(modal.innerHTML.includes('SSH 隧道命令'));
   assert(modal.innerHTML.includes('data-action="sui-upgrade"'), 'Existing S-UI must offer a HTTPS-only upgrade');
-  assert(modal.innerHTML.includes('暂无可复制的已核验证书路径'));
   assert(!modal.innerHTML.includes('data-action="copy-sui-cert-path"'));
+  assert(!modal.innerHTML.includes('data-action="copy-sui-key-path"'));
   assert(suiUpdateTarget.innerHTML.includes('v1.6.9 可用'), 'Opening S-UI checks for a newer release');
   assert(suiUpdateTarget.innerHTML.includes('data-action="sui-update-plan"'));
   assert.equal(suiReadRequests,1);
@@ -691,10 +687,15 @@ function fingerprintFor(label) {
     'S-UI must preserve the current NetDeploy page when opening its management link');
   assert(!modal.innerHTML.includes('SSH 隧道命令'));
   assert.equal(suiReadRequests,2);
+  assert(!modal.innerHTML.includes('TLS 证书路径'));
+  assert(!modal.innerHTML.includes('使用外部路径'));
+  assert(!/<input[^>]+\/(?:fullchain|privkey)\.pem"/.test(modal.innerHTML));
   for(const [action, label] of [['copy-sui-cert-path','复制证书路径'],['copy-sui-key-path','复制私钥路径']]){
-    assert(modal.innerHTML.includes('data-action="'+action+'">'+label+'</button>'));
+    const markup=modal.innerHTML.match(new RegExp('<button[^>]+value="([^"]+)" data-action="'+action+'">'+label+'</button>'));
+    assert(markup,'Certificate paths are available through the two copy buttons');
     const button=makeElement();
     button.dataset.action=action;
+    button.value=markup[1];
     button.closest=()=>button;
     await domHandlers.get('click')({target:button});
   }
