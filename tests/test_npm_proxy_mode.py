@@ -114,6 +114,7 @@ def api(monkeypatch, tmp_path):
     fake = Fake()
     monkeypatch.setattr(main, "store", db)
     monkeypatch.setattr(main, "executor", fake)
+    monkeypatch.setattr(main, "latest_sui_release", lambda _arch: {"version": "v1.6.9", "sha256": "a" * 64})
     return TestClient(main.app), db, host, fake
 
 
