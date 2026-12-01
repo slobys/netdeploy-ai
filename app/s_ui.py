@@ -1,4 +1,4 @@
-"""Pinned, noninteractive S-UI v1.6.6 installer for verified Linux VPS.
+"""Noninteractive installer for a reviewed S-UI release on verified Linux VPS.
 
 Do NOT run upstream's interactive install.sh: it downloads "latest", may
 replace sing-box and defaults to a publicly bound plaintext web panel.
@@ -8,24 +8,28 @@ creates random credentials and loopback-only listeners *before* starting.
 from __future__ import annotations
 
 import re
+import json
+import urllib.request
 
 from .https_upgrade import identify, url_authority
 from .certbot_runtime import IP_CONFIG_DIR, IP_RENEW_TIMER
 from .listening import PUBLIC_SOCKET_CHECK
 
-VERSION = "v1.6.6"
+LEGACY_VERSION = "v1.6.6"
 PORT = 2095
 SUB_PORT = 2096
-ARTIFACTS = {
+LEGACY_ARTIFACTS = {
     "x86_64": ("amd64", "6abe5756cdc1c95dfbcc2042d6f3239b230f91946f11ab0e23eaa78b42ab37e5"),
     "aarch64": ("arm64", "d5b644dc138ee59ea7825c6e323e3757ea400147e930757df208a4f126a78aea"),
     "arm64": ("arm64", "d5b644dc138ee59ea7825c6e323e3757ea400147e930757df208a4f126a78aea"),
 }
+LATEST_RELEASE_URL = "https://api.github.com/repos/alireza0/s-ui/releases/latest"
+DOWNLOAD_ROOT = "https://github.com/alireza0/s-ui/releases/download"
 INSTALL_ROOT = "/usr/local/s-ui"
 RESULT_FILE = "/var/lib/netdeploy/s-ui/install-result.env"
 
 SERVICE_UNIT = """[Unit]
-Description=NetDeploy s-ui Service (pinned 1.6.6)
+Description=NetDeploy s-ui Service (pinned __VERSION_NUMBER__)
 After=network.target
 Wants=network.target
 
@@ -426,12 +430,60 @@ STATUS = STATUS.replace("__LOCAL_GUARD__", LOCAL_LISTENER_GUARD).replace("__HTTP
 ACCESS = ACCESS.replace("__LOCAL_GUARD__", LOCAL_LISTENER_GUARD).replace("__HTTPS_GUARD__", HTTPS_STATUS_GUARD)
 
 
-def steps(arch: str) -> list[dict]:
-    if arch not in ARTIFACTS:
+def asset_name(arch: str) -> str:
+    if arch not in LEGACY_ARTIFACTS:
         raise ValueError("S-UI 目前仅支持已验证的 x86_64/aarch64 目标")
-    upstream_arch, digest = ARTIFACTS[arch]
-    name = f"s-ui-linux-{upstream_arch}.tar.gz"
-    common = {"__ARCH__": arch, "__VERSION__": VERSION, "__ASSET__": name, "__DIGEST__": digest}
+    return f"s-ui-linux-{LEGACY_ARTIFACTS[arch][0]}.tar.gz"
+
+
+def validate_release(release: dict) -> dict[str, str]:
+    if not isinstance(release, dict) or set(release) != {"version", "sha256"}:
+        raise ValueError("S-UI 发行信息不完整，请重新生成部署方案")
+    version, digest = release["version"], release["sha256"]
+    if not isinstance(version, str) or not re.fullmatch(r"v[0-9]{1,6}(?:\.[0-9]{1,6}){2}", version):
+        raise ValueError("S-UI 正式版标签格式不受支持")
+    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+        raise ValueError("S-UI 发行包缺少可用的 SHA-256")
+    return {"version": version, "sha256": digest}
+
+
+def latest_release(arch: str) -> dict[str, str]:
+    """Resolve the official stable asset once, when preparing a new plan."""
+    name = asset_name(arch)
+    request = urllib.request.Request(LATEST_RELEASE_URL, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "NetDeploy-AI",
+    })
+    with urllib.request.urlopen(request, timeout=8) as response:
+        raw = response.read(1_048_577)
+    if len(raw) > 1_048_576:
+        raise ValueError("S-UI 发布信息超出大小限制")
+    info = json.loads(raw)
+    if not isinstance(info, dict) or info.get("draft") is not False or info.get("prerelease") is not False:
+        raise ValueError("GitHub 未返回 S-UI 的正式发行版")
+    version, assets = info.get("tag_name"), info.get("assets")
+    if not isinstance(assets, list):
+        raise ValueError("S-UI 缺少可用的发行包列表")
+    matches = [asset for asset in assets if isinstance(asset, dict) and asset.get("name") == name]
+    if len(matches) != 1:
+        raise ValueError("S-UI 最新版缺少唯一的对应架构发行包")
+    asset = matches[0]
+    if asset.get("state") != "uploaded" or asset.get("browser_download_url") != f"{DOWNLOAD_ROOT}/{version}/{name}":
+        raise ValueError("S-UI 发行包地址或上传状态不符合预期")
+    digest = asset.get("digest")
+    if not isinstance(digest, str) or not digest.startswith("sha256:"):
+        raise ValueError("S-UI 发行包缺少可用的 SHA-256")
+    return validate_release({"version": version, "sha256": digest.removeprefix("sha256:")})
+
+
+def steps(arch: str, release: dict | None = None) -> list[dict]:
+    name = asset_name(arch)
+    # Old history is rebuilt offline with its original version and commands.
+    if release is None:
+        release = {"version": LEGACY_VERSION, "sha256": LEGACY_ARTIFACTS[arch][1]}
+    release = validate_release(release)
+    version = release["version"]
+    common = {"__ARCH__": arch, "__VERSION__": version, "__ASSET__": name, "__DIGEST__": release["sha256"]}
     def render(script: str) -> str:
         for old, new in common.items():
             script = script.replace(old, new)
@@ -439,9 +491,9 @@ def steps(arch: str) -> list[dict]:
     return [
         {"label": "检查 root / systemd / 已安装 S-UI 与面板端口", "script": render(PRECHECK), "timeout": 35},
         {"label": "检查/安装下载、校验和 SQLite 配置依赖", "script": DEPS, "timeout": 540},
-        {"label": f"下载并校验官方 {VERSION} 发行包 SHA-256", "script": render(DOWNLOAD), "timeout": 300},
+        {"label": f"下载并校验官方 {version} 发行包 SHA-256", "script": render(DOWNLOAD), "timeout": 300},
         {"label": "安全解包、随机初始化管理员并强制本机监听（敏感输出隐藏）",
-         "script": render(CONFIGURE).replace("__SERVICE_UNIT__", SERVICE_UNIT.rstrip()), "timeout": 180},
+         "script": render(CONFIGURE).replace("__SERVICE_UNIT__", SERVICE_UNIT.rstrip().replace("__VERSION_NUMBER__", version[1:])), "timeout": 180},
         {"label": "启动并验证 127.0.0.1:2095，本机 SSH 隧道访问",
          "script": VALIDATE.replace("__LOCAL_GUARD__", LOCAL_LISTENER_GUARD), "timeout": 80},
     ]

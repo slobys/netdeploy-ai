@@ -1,6 +1,6 @@
-/* NetDeploy AI v0.3.49 – no external JavaScript, no generated remote shell. */
+/* NetDeploy AI v0.3.50 – no external JavaScript, no generated remote shell. */
 const el = (s) => document.querySelector(s);
-const CLIENT_VERSION = '0.3.49';
+const CLIENT_VERSION = '0.3.50';
 const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const state = {token:sessionStorage.getItem('nd_token')||'', hosts:[], jobs:[], catalog:{}, capabilities:{secure_password_storage:false}, section:'dashboard', activeJob:null, hostPanel:null, pendingFingerprint:null, loading:false, lastSnapshot:null,versionMismatchShown:false,setupFlowId:null,setupFirewallStatus:'unknown',setupFirewallBusy:false,setupFailedFirewallRules:[]};
 
@@ -1476,7 +1476,8 @@ function showJob(id, keepLogOpen=false){
    <summary>安装日志</summary>
    <pre id="task-log" class="pre" tabindex="0">${escapeHtml(job.logs||'暂无执行日志')}</pre>
  </details>`;
- let html=modalHead(`${p.name} · 部署任务`)+`<div class="toolbar">${chip(job)}<span class="chip">${escapeHtml(host?.name||p.hostname)}</span><span class="chip">${escapeHtml(p.options?.panel_port||'')}${p.options?.panel_port?' / TCP':''}</span></div>`;
+ const releaseVersion=p.options?.sui_release?.version;
+ let html=modalHead(`${p.name} · 部署任务`)+`<div class="toolbar">${chip(job)}<span class="chip">${escapeHtml(host?.name||p.hostname)}</span>${p.options?.panel_port?`<span class="chip">${escapeHtml(p.options.panel_port)} / TCP</span>`:''}${releaseVersion?`<span class="chip">S-UI ${escapeHtml(releaseVersion)}</span>`:''}</div>`;
  if(stale)html+='<div class="modal-tip warning">此任务属于服务器重装前的系统。旧登录信息和审批计划已失效，必须重新检测并创建新的部署方案。</div>';
  if(p.issues.length&&!isExistingXuiPlan(job)&&!existingHiddify)html+=`<div class="modal-tip warning">${p.issues.map(escapeHtml).join('；')}</div>`;
  if(existingHiddify&&inspectHiddify)html+='<div class="modal-tip">检测到 Hiddify 安装文件。请检查服务的当前运行状态。</div>';
@@ -1484,9 +1485,10 @@ function showJob(id, keepLogOpen=false){
  if(recheckHiddify)html+='<p class="helptext">上面是这份方案生成时的检查结果。重新检测会生成新方案，安装前仍需你审批。</p>';
  if(job.status==='planned'&&p.executable&&!stale&&job.needs_refresh===true){
    const hiddify=job.project==='hiddify';
+   const suiInstall=job.project==='s-ui';
    html+=`<section class="server-next-action pending"><span class="server-next-kicker">旧脚本已更新</span>
-     <h3>这份审批计划来自更新前的版本</h3><p>${hiddify?'新版使用 Hiddify 官网一键入口。请重新检测并审阅新方案。':'3X-UI HTTPS 命令已修复，旧计划不能直接用。点击下面按钮重新检测并生成当前版本的固定方案；不会立即改动 VPS。'}</p>
-     <button class="btn primary" data-action="regenerate-plan" data-id="${escapeHtml(job.id)}">${hiddify?'重新检测并生成方案 →':'更新为最新 HTTPS 修复方案 →'}</button>
+     <h3>这份审批计划来自更新前的版本</h3><p>${suiInstall?'请重新生成方案，查询 S-UI 最新正式版并核对安装版本。':hiddify?'新版使用 Hiddify 官网一键入口。请重新检测并审阅新方案。':'3X-UI HTTPS 命令已修复，旧计划不能直接用。点击下面按钮重新检测并生成当前版本的固定方案；不会立即改动 VPS。'}</p>
+     <button class="btn primary" data-action="regenerate-plan" data-id="${escapeHtml(job.id)}">${hiddify||suiInstall?'重新检测并生成方案 →':'更新为最新 HTTPS 修复方案 →'}</button>
    </section>`;
  }else if(job.status==='planned'&&job.project==='dockge'&&!p.executable&&!stale){
    html+=`<section class="server-next-action pending"><span class="server-next-kicker">旧版 Docker 前置条件</span>

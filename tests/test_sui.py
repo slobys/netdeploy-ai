@@ -1,10 +1,12 @@
-"""S-UI official v1.6.6 fixed-release integration and security contracts.
+"""S-UI reviewed-release integration and security contracts.
 
 Only inspect immutable shell plans and use fake executor responses.
 Never connect to GitHub releases, a certificate authority or any VPS.
 """
 from __future__ import annotations
 
+import io
+import json
 import re
 import os
 import shutil
@@ -15,9 +17,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
+from app import s_ui
 from app.catalog import build_plan
 from app.s_ui import (
-    VERSION, ARTIFACTS, steps, parse_status, parse_access,
+    LEGACY_VERSION as VERSION, LEGACY_ARTIFACTS as ARTIFACTS, steps, parse_status, parse_access,
     PORT, SUB_PORT, RESULT_FILE, LOCAL_LISTENER_GUARD, STATUS, ACCESS,
 )
 from app.store import Store
@@ -30,6 +33,30 @@ FACTS={
     "UDP_51820":"free",
 }
 HOST={"name":"VPS","hostname":"45.32.35.195","username":"root","port":22}
+RELEASE={"version":"v1.6.9","sha256":"b"*64}
+
+
+@pytest.mark.parametrize("arch,asset", [("x86_64","amd64"), ("arm64","arm64")])
+def test_resolves_official_stable_asset(monkeypatch, arch, asset):
+    name=f"s-ui-linux-{asset}.tar.gz"
+    record={"draft":False, "prerelease":False, "tag_name":RELEASE["version"], "assets":[{
+        "name":name, "state":"uploaded", "digest":"sha256:"+RELEASE["sha256"],
+        "browser_download_url":f"{s_ui.DOWNLOAD_ROOT}/{RELEASE['version']}/{name}",
+    }]}
+    def read(request, timeout):
+        assert request.full_url == s_ui.LATEST_RELEASE_URL and timeout > 0
+        return io.BytesIO(json.dumps(record).encode())
+    monkeypatch.setattr(s_ui.urllib.request, "urlopen", read)
+    assert s_ui.latest_release(arch) == RELEASE
+    for key, value in [("tag_name", "v1.6.9-rc1"), ("prerelease", True), ("assets", [])]:
+        original=record[key]
+        record[key]=value
+        with pytest.raises(ValueError):
+            s_ui.latest_release(arch)
+        record[key]=original
+    record["assets"][0]["digest"]=None
+    with pytest.raises(ValueError):
+        s_ui.latest_release(arch)
 
 
 def test_release_digest_and_frozen_install_steps():
@@ -91,6 +118,8 @@ def test_sui_forbids_custom_arguments_or_unpinned_arch():
         build_plan("s-ui",FACTS,{"panel_port":3333})
     with pytest.raises(ValueError):
         steps("mips64")
+    with pytest.raises(ValueError):
+        steps("x86_64", {"version":"v1.6.9'", "sha256":"b"*64})
 
 
 @pytest.mark.skipif(sys.platform=="win32" or not shutil.which("bash"),
@@ -167,10 +196,11 @@ def sui_api(monkeypatch,tmp_path):
     fake=Fake()
     monkeypatch.setattr(main,"store",db)
     monkeypatch.setattr(main,"executor",fake)
+    monkeypatch.setattr(main,"latest_sui_release",lambda arch: dict(RELEASE))
     return TestClient(main.app),db,h,fake
 
 
-def test_install_plan_created_then_explicit_approval_not_automatic(sui_api):
+def test_install_plan_created_then_explicit_approval_not_automatic(sui_api, monkeypatch):
     client,db,h,ssh=sui_api
     r=client.post("/api/jobs",headers=HEAD,json={"host_id":h["id"],"project":"s-ui"})
     assert r.status_code==200,r.text
@@ -179,8 +209,34 @@ def test_install_plan_created_then_explicit_approval_not_automatic(sui_api):
     assert len(job["plan"]["steps"])==9
     assert job["plan"]["options"]["tls_identity"]=="45.32.35.195"
     assert job["plan"]["options"]["certificate_type"]=="ip"
+    assert job["plan"]["options"]["sui_release"] == RELEASE
+    download=job["plan"]["steps"][2]
+    assert RELEASE["version"] in download["label"]
+    assert RELEASE["sha256"] in download["script"]
     assert all("a"*48 not in x["script"] for x in job["plan"]["steps"])
     assert db.job(job["id"])["status"]=="planned"
+    assert not ssh.commands
+    # A later upstream change/outage cannot alter the already-reviewed command.
+    def unavailable(_arch):
+        raise OSError("offline")
+    monkeypatch.setattr(main, "latest_sui_release", unavailable)
+    assert not client.get(f"/api/jobs/{job['id']}", headers=HEAD).json()["needs_refresh"]
+    enqueued=[]
+    monkeypatch.setattr(main.runner,"enqueue",lambda saved, host, confirmation: enqueued.append(saved))
+    approved=client.post(f"/api/jobs/{job['id']}/approve", headers=HEAD, json={"confirmed_risk":True})
+    assert approved.status_code==200, approved.text
+    assert enqueued[0]["plan"]["steps"]==job["plan"]["steps"]
+    failed=client.post("/api/jobs",headers=HEAD,json={"host_id":h["id"],"project":"s-ui"})
+    assert failed.status_code==503 and len(db.jobs())==1
+
+
+def test_legacy_pending_install_must_be_refreshed(sui_api):
+    client, db, host, ssh = sui_api
+    db.save_facts(host["id"], FACTS)
+    legacy=db.new_job(host["id"], "s-ui", build_plan("s-ui", FACTS))
+    assert client.get(f"/api/jobs/{legacy['id']}", headers=HEAD).json()["needs_refresh"]
+    response=client.post(f"/api/jobs/{legacy['id']}/approve", headers=HEAD, json={"confirmed_risk":True})
+    assert response.status_code==409 and not ssh.commands
 
 
 def test_existing_sui_detected_and_overwrite_blocked(sui_api):

@@ -248,6 +248,7 @@ def sui_web(monkeypatch, tmp_path):
     ssh = SSH()
     monkeypatch.setattr(main, "store", data)
     monkeypatch.setattr(main, "executor", ssh)
+    monkeypatch.setattr(main, "latest_sui_release", lambda _arch: {"version": "v1.6.9", "sha256": "a"*64})
     client = TestClient(main.app)
     return client, data, host, ssh
 

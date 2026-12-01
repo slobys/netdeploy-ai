@@ -13,7 +13,7 @@ from typing import Any
 from .three_x_ui import DEFAULT_PORT, VERSION as XUI_VERSION, deployment_steps, validate_port
 from .xui_public_http import http_upgrade_steps
 from .https_upgrade import identify, https_steps, tls_family, is_ipv6_identity
-from .s_ui import VERSION as SUI_VERSION, steps as sui_steps
+from .s_ui import steps as sui_steps, validate_release as validate_sui_release
 from .sui_https import https_steps as sui_https_steps
 from .dockge import VERSION as DOCKGE_VERSION, steps as dockge_steps, reconfigure_steps as dockge_reconfigure_steps, validate_port as dockge_validate_port
 from .docker_runtime import setup_mode as docker_setup_mode, extra_steps as docker_extra_steps
@@ -367,6 +367,9 @@ def build_plan(project: str, facts: dict[str, Any], options: dict | None = None)
             raise ValueError("HTTP 公网升级仅允许填写已核验的面板端口")
         options = {"panel_port": validate_port(options["panel_port"])}
     elif project in {"s-ui", "s-ui-https"}:
+        release = None
+        if project == "s-ui" and "sui_release" in options:
+            release = validate_sui_release(options.pop("sui_release"))
         allowed = {"access_mode", "tls_identity", "certificate_type", "ssh_ipv4", "ssh_ipv6"}
         if project == "s-ui-https":
             allowed.discard("access_mode")
@@ -399,6 +402,8 @@ def build_plan(project: str, facts: dict[str, Any], options: dict | None = None)
                 if "source_job_id" in options:
                     normalized["source_job_id"] = options["source_job_id"]
             options = normalized
+        if release is not None:
+            options["sui_release"] = release
     elif project in {"dockge", "dockge-access"}:
         allowed = {"panel_port", "access_mode", "public_confirmed"}
         if set(options) - allowed:
@@ -447,7 +452,7 @@ def build_plan(project: str, facts: dict[str, Any], options: dict | None = None)
     elif runnable and project == "3x-ui-https":
         steps = https_steps(options["tls_identity"], options["panel_port"], options.get("ssh_ipv4"), options.get("ssh_ipv6"))
     elif runnable and project == "s-ui":
-        steps = sui_steps(str(facts.get("ARCH", "")))
+        steps = sui_steps(str(facts.get("ARCH", "")), options.get("sui_release"))
         if options.get("access_mode") == "https":
             steps += sui_https_steps(options["tls_identity"], options.get("ssh_ipv4"), options.get("ssh_ipv6"))
     elif runnable and project == "s-ui-https":
@@ -477,7 +482,7 @@ def build_plan(project: str, facts: dict[str, Any], options: dict | None = None)
         "steps": [dict(x) for x in steps],
         "warnings": {
             "s-ui": [
-                f"从上游 GitHub Releases 固定下载 {SUI_VERSION} 的 amd64/arm64 发行包，并通过已固定 SHA-256 校验，不运行在线最新安装脚本",
+                "从官方 GitHub Releases 下载方案中锁定的对应架构发行包，并按方案记录的 SHA-256 校验",
                 "首次初始化随机管理员账号、强密码和 Web 路径；敏感信息仅保存在 VPS 受权限保护的文件中，部署日志不输出密码",
                 "先保持管理 2095 与订阅 2096 都只监听 VPS 本机；HTTPS 通过后才将管理端口切到公网 2095/TCP，订阅 2096 始终不开放",
                 "HTTPS 模式按域名/公网 IPv4 自动申请证书：IP 使用独立 Certbot 5.8.0 虚拟环境与专用续期服务（不覆盖系统 Certbot），需公网 TCP 80 验证",

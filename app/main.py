@@ -40,7 +40,8 @@ from .firewall import (PortRule, FirewallBatch, STATUS_SCRIPT, allow_port_script
 from .xui_existing import (status_script, parse_status, public_access_script, direct_url,
                            public_http_access_script, public_http_url)
 from .s_ui import (PORT as SUI_PORT, STATUS as SUI_STATUS_SCRIPT, ACCESS as SUI_ACCESS_SCRIPT,
-                   parse_status as parse_sui_status, parse_access as parse_sui_access)
+                   parse_status as parse_sui_status, parse_access as parse_sui_access,
+                   latest_release as latest_sui_release)
 from .dockge import (PORT as DOCKGE_PORT, STATUS as DOCKGE_STATUS_SCRIPT,
                      parse_status as parse_dockge_status, local_access as dockge_local_access)
 
@@ -67,7 +68,7 @@ async def native_codex_lifespan(_application: FastAPI):
         stop_native_codex()
 
 
-app = FastAPI(title="NetDeploy AI", version="0.3.49",
+app = FastAPI(title="NetDeploy AI", version="0.3.50",
               lifespan=native_codex_lifespan)
 LOCAL_AUTO_LOGIN = os.getenv("NETDEPLOY_LOCAL_AUTO_LOGIN", "0") == "1"
 
@@ -260,7 +261,7 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": "0.3.49", "security": "local-only"}
+    return {"ok": True, "version": "0.3.50", "security": "local-only"}
 
 
 @app.get("/api/local-session")
@@ -724,7 +725,11 @@ def job_recipe_changed(job: dict) -> bool:
 
 
 def plan_needs_refresh(job: dict) -> bool:
-    return job["status"] == "planned" and job_recipe_changed(job)
+    if job["status"] != "planned":
+        return False
+    plan = job["plan"]
+    legacy_sui = job["project"] == "s-ui" and plan["executable"] and not plan.get("options", {}).get("sui_release")
+    return legacy_sui or job_recipe_changed(job)
 
 
 def public_job(job: dict) -> dict:
@@ -919,6 +924,12 @@ def create_deployment_plan(body: NewJob, *, expected_host: dict | None = None):
         plan = build_plan(body.project, host["facts"], options)
     except (ValueError, TypeError, KeyError) as exc:
         raise HTTPException(status_code=422, detail="证书标识、端口或部署参数不合法") from exc
+    if body.project == "s-ui" and plan["executable"]:
+        try:
+            release = latest_sui_release(host["facts"]["ARCH"])
+            plan = build_plan(body.project, host["facts"], {**plan["options"], "sui_release": release})
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=503, detail="暂时无法从 GitHub 获取可校验的 S-UI 最新正式版，请稍后重试") from exc
     plan["hostname"] = host["hostname"]
     plan["host_id"] = host["id"]
     plan["trust_epoch"] = host.get("trust_epoch", 0)
@@ -998,6 +1009,8 @@ def delete_job(id: str, body: DeleteJobConfirmation):
 @app.post("/api/jobs/{id}/approve", dependencies=[Depends(authorized)])
 def approve_job(id: str, body: Approval):
     job = find_job(id)
+    if job["project"] == "s-ui" and job["status"] == "planned" and not job["plan"].get("options", {}).get("sui_release"):
+        raise HTTPException(status_code=409, detail="请重新生成 S-UI 安装方案，以锁定最新正式版及其 SHA-256")
     host = find_host(job["host_id"])
     # Host identity is part of the immutable approval context.
     if job["plan"].get("trust_epoch", 0) != host.get("trust_epoch", 0):

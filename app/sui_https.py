@@ -1,4 +1,4 @@
-"""Controlled S-UI v1.6.6 native HTTPS setup for local-only managed installs.
+"""Controlled S-UI native HTTPS setup for local-only managed installs.
 
 The release supports webCertFile, webKeyFile, webDomain and webListen. Public
 Web TCP 2095 is enabled only after trusted certificate and renewal validation.
