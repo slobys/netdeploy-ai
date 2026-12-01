@@ -12,7 +12,7 @@ import json
 import urllib.request
 
 from .https_upgrade import identify, url_authority
-from .certbot_runtime import IP_CONFIG_DIR, IP_RENEW_TIMER
+from .certbot_runtime import IP_CONFIG_DIR, IP_RENEW_TIMER, cert_root
 from .listening import PUBLIC_SOCKET_CHECK
 
 LEGACY_VERSION = "v1.6.6"
@@ -422,12 +422,46 @@ case "$code" in 200|301|302|303|307|308|401) ;; *) exit 49;; esac
 fi
 printf 'SUI_PANEL_PORT=2095\nSUI_USERNAME=%s\nSUI_PASSWORD=%s\nSUI_WEB_BASE_PATH=%s\nSUI_ACCESS_MODE=%s\n' \
  "$username" "$password" "$path" "$access_mode"
-if [ "$access_mode" = https ]; then printf 'SUI_TLS_IDENTITY=%s\n' "$identity"; fi
+if [ "$access_mode" = https ]; then
+    printf 'SUI_TLS_IDENTITY=%s\n' "$identity"
+else
+    # Optional certificate already present on this VPS, even for a local HTTP panel.
+    : # __LOCAL_CERTIFICATE_PROBE__
+fi
 """
 
 
 STATUS = STATUS.replace("__LOCAL_GUARD__", LOCAL_LISTENER_GUARD).replace("__HTTPS_GUARD__", HTTPS_STATUS_GUARD)
 ACCESS = ACCESS.replace("__LOCAL_GUARD__", LOCAL_LISTENER_GUARD).replace("__HTTPS_GUARD__", HTTPS_STATUS_GUARD)
+
+
+def _host_certificate_identity(host: dict) -> tuple[str, str] | None:
+    try:
+        return identify(host.get("tls_domain") or host["hostname"])
+    except ValueError:
+        return None
+
+
+def _certificate_paths(mode: str, identity: str) -> dict:
+    folder = f"{cert_root(mode)}/live/{identity}"
+    return {"certificate": f"{folder}/fullchain.pem", "private_key": f"{folder}/privkey.pem"}
+
+
+def access_script(host: dict) -> str:
+    identity = _host_certificate_identity(host)
+    if identity is None:
+        return ACCESS
+    mode, name = identity
+    paths = _certificate_paths(mode, name)
+    check = "checkip" if mode == "ip" else "checkhost"
+    probe = f"""cert='{paths["certificate"]}'
+    key='{paths["private_key"]}'
+    if test -s "$cert" && test -s "$key" &&
+       openssl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1 &&
+       openssl x509 -in "$cert" -noout -{check} '{name}' 2>/dev/null | grep -Fq 'does match'; then
+        printf 'SUI_CERT_IDENTITY=%s\\n' '{name}'
+    fi"""
+    return ACCESS.replace(": # __LOCAL_CERTIFICATE_PROBE__", probe)
 
 
 def asset_name(arch: str) -> str:
@@ -557,7 +591,12 @@ def parse_access(raw: str, host: dict) -> dict:
         identity = _sui_identity(values.get("SUI_TLS_IDENTITY", ""))
         result["direct_url"] = f"https://{url_authority(identity)}:{PORT}/{path}/"
         result["certificate_identity"] = identity
+        mode, _ = identify(identity)
+        result["certificate_paths"] = _certificate_paths(mode, identity)
     else:
         result["local_url"] = f"http://127.0.0.1:{PORT}/{path}/"
         result["ssh_tunnel"] = f"ssh -N -p {sshport} -L {PORT}:127.0.0.1:{PORT} {user}@{hostname}"
+        candidate = _host_certificate_identity(host)
+        if candidate and values.get("SUI_CERT_IDENTITY") == candidate[1]:
+            result["certificate_paths"] = _certificate_paths(*candidate)
     return result

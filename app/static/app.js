@@ -1,6 +1,6 @@
-/* NetDeploy AI v0.3.52 – no external JavaScript, no generated remote shell. */
+/* NetDeploy AI v0.3.53 – no external JavaScript, no generated remote shell. */
 const el = (s) => document.querySelector(s);
-const CLIENT_VERSION = '0.3.52';
+const CLIENT_VERSION = '0.3.53';
 const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const state = {token:sessionStorage.getItem('nd_token')||'', hosts:[], jobs:[], catalog:{}, capabilities:{secure_password_storage:false}, section:'dashboard', activeJob:null, hostPanel:null, pendingFingerprint:null, loading:false, lastSnapshot:null,versionMismatchShown:false,setupFlowId:null,setupFirewallStatus:'unknown',setupFirewallBusy:false,setupFailedFirewallRules:[]};
 
@@ -720,9 +720,9 @@ async function showExistingDockge(id,known=null){
    const access=await api('/hosts/'+id+'/dockge/access');
    const direct=access.access_mode==='public'&&access.direct_url;
    const actual=direct||access.local_url;
-   const row=(label,field,value,action)=>'<div class="xui-info-row"><label>'+label+'</label>'+
+   const row=(label,field,value,action,copyLabel='复制')=>'<div class="xui-info-row"><label for="'+field+'">'+label+'</label>'+
      '<input id="'+field+'" readonly autocomplete="off" value="'+escapeHtml(value)+'"/>'+
-     '<button type="button" class="btn subtle" data-action="'+action+'">复制</button></div>';
+     '<button type="button" class="btn subtle" data-action="'+action+'">'+copyLabel+'</button></div>';
    dialog(modalHead('Dockge Apps · 管理面板')+
      '<section class="xui-existing"><div class="xui-existing-state"><span class="chip success">已安装 · 正常运行</span>'+
      '<span class="chip">'+escapeHtml(access.port)+'/TCP · '+(direct?'服务器 IP 直连':'仅 SSH 隧道')+'</span></div>'+
@@ -817,6 +817,13 @@ async function showExistingSui(id,known=null){
         '<button type="button" class="btn subtle" data-action="copy-sui-password">复制密码</button></div>'+
       (details.ssh_tunnel?row('PowerShell SSH 隧道命令','sui-tunnel',details.ssh_tunnel,'copy-sui-tunnel'):'')+
       '</div>';
+   const paths=details.certificate_paths;
+   const certificate=paths?.certificate&&paths?.private_key
+     ? '<h3>TLS 证书路径</h3><p class="helptext">在 S-UI 的「编辑 TLS」中选择「使用外部路径」，分别粘贴到证书和私钥字段。</p>'+
+       '<div class="xui-info-grid">'+
+       row('证书文件路径','sui-cert-path',paths.certificate,'copy-sui-cert-path','复制证书路径')+
+       row('私钥文件路径','sui-key-path',paths.private_key,'copy-sui-key-path','复制私钥路径')+'</div>'
+     : '<p class="helptext">这台 VPS 暂无可复制的已核验证书路径。</p>';
    const accessNote=secure?
      '<p class="xui-existing-meta">证书已验证：'+escapeHtml(details.certificate_identity)+' · 管理端口 2095/TCP · 订阅端口 2096 仅本机。公网访问还需确认云安全组入站。</p>':
      (npmManaged?'<p class="xui-existing-meta">S-UI 已选择 NPM 统一 HTTPS：本机 HTTP 上游是 127.0.0.1:2095。NPM Docker 容器需使用 host 网络模式，不需要此面板申请证书或占用 TCP 80。</p>':'<p class="xui-existing-meta">管理端口 2095/TCP 目前仅 127.0.0.1 可访问；可继续签发 IP/域名证书，无需重新安装 S-UI。</p>');
@@ -827,7 +834,7 @@ async function showExistingSui(id,known=null){
      (secure?'已验证 HTTPS':'仅 VPS 本机访问')+'</span></div>'+
      '<h3>S-UI 已安装，无需重复部署</h3>'+
      '<div id="sui-update-status" class="modal-tip" data-host="'+id+'" aria-live="polite"></div>'+accessNote+credentials+
-     '<p class="helptext">初始账号和密码仅在主动查看时从 VPS 读取，不写任务日志；如已在 S-UI 修改密码，请使用当前密码。管理地址建议限制为固定管理 IP。</p>'+
+     '<p class="helptext">初始账号和密码仅在主动查看时从 VPS 读取，不写任务日志；如已在 S-UI 修改密码，请使用当前密码。管理地址建议限制为固定管理 IP。</p>'+certificate+
      '<div class="modal-actions"><button type="button" class="btn subtle" data-action="back-host" data-id="'+id+'">返回服务器</button>'+upgrade+'</div></section>');
    void checkSuiUpdate(id);
  }catch(err){
@@ -2001,6 +2008,8 @@ document.addEventListener('click',async e=>{
   else if(act==='copy-sui-username')await copyXuiField('sui-username','S-UI 管理员用户名');
   else if(act==='copy-sui-password')await copyXuiField('sui-password','S-UI 管理员密码');
   else if(act==='copy-sui-tunnel')await copyXuiField('sui-tunnel','S-UI SSH 隧道命令');
+  else if(act==='copy-sui-cert-path')await copyXuiField('sui-cert-path','证书路径');
+  else if(act==='copy-sui-key-path')await copyXuiField('sui-key-path','私钥路径');
   else if(act==='installed-xui')await showExistingXui(Number(id));
   else if(act==='existing-xui-https')await continueExistingXuiHttps(Number(id));
   else if(act==='xui-public-http')await enableXuiHttp(Number(id));

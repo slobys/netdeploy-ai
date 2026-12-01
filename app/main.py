@@ -39,7 +39,7 @@ from .firewall import (PortRule, FirewallBatch, STATUS_SCRIPT, allow_port_script
                        FirewallToggle, firewall_toggle_script)
 from .xui_existing import (status_script, parse_status, public_access_script, direct_url,
                            public_http_access_script, public_http_url)
-from .s_ui import (PORT as SUI_PORT, STATUS as SUI_STATUS_SCRIPT, ACCESS as SUI_ACCESS_SCRIPT,
+from .s_ui import (PORT as SUI_PORT, STATUS as SUI_STATUS_SCRIPT, access_script as sui_access_script,
                    parse_status as parse_sui_status, parse_access as parse_sui_access,
                    latest_release as latest_sui_release)
 from .sui_update import CHECK as SUI_UPDATE_CHECK, parse_check as parse_sui_update_check, version_key as sui_version_key
@@ -69,7 +69,7 @@ async def native_codex_lifespan(_application: FastAPI):
         stop_native_codex()
 
 
-app = FastAPI(title="NetDeploy AI", version="0.3.52",
+app = FastAPI(title="NetDeploy AI", version="0.3.53",
               lifespan=native_codex_lifespan)
 LOCAL_AUTO_LOGIN = os.getenv("NETDEPLOY_LOCAL_AUTO_LOGIN", "0") == "1"
 
@@ -262,7 +262,7 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": "0.3.52", "security": "local-only"}
+    return {"ok": True, "version": "0.3.53", "security": "local-only"}
 
 
 @app.get("/api/local-session")
@@ -592,7 +592,7 @@ def sui_access(id: int):
     if status["service"] != "active" or not status["managed"] or status["access_mode"] not in {"local", "https"}:
         raise HTTPException(status_code=409, detail="S-UI 的本机监听或可信 HTTPS 尚未验证；不会提供不安全的直连地址")
     try:
-        result = parse_sui_access(executor.run(host, SUI_ACCESS_SCRIPT, timeout=35), host)
+        result = parse_sui_access(executor.run(host, sui_access_script(host), timeout=35), host)
     except (SSHError, ValueError) as exc:
         raise HTTPException(status_code=409, detail="无法安全读取 S-UI 初始凭据；请在 VPS 控制台检查安装记录") from exc
     if result["access_mode"] != status["access_mode"] or (

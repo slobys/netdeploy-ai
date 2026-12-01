@@ -55,6 +55,10 @@ const suiUpdateTarget = makeElement();
 const document = {
   createElement() { return makeElement(); },
   querySelector(selector) {
+    if (selector === '#sui-cert-path' || selector === '#sui-key-path') {
+      const input = modal.innerHTML.match(new RegExp('id="' + selector.slice(1) + '"[^>]* value="([^"]+)"'));
+      return input ? {value:input[1]} : null;
+    }
     if (selector === '#sui-update-status') {
       const match=modal.innerHTML.match(/id="sui-update-status"[^>]+data-host="(\d+)"/);
       if(!match)return null;
@@ -124,7 +128,7 @@ let fingerprintRequests = 0;
 let planCreations = 0;
 let xuiStatus = {installed:false,service:'absent',managed:false,port:null,access_mode:'unavailable'};
 let returnedJobs=null;
-let runtimeVersion='0.3.52';
+let runtimeVersion='0.3.53';
 let xuiReadRequests=0;
 let suiReadRequests=0;
 let suiStatus={installed:false,service:'absent',managed:false,access_mode:'unavailable'};
@@ -134,13 +138,16 @@ let dockgeStatusReads=0;
 let codexAccount={available:true,connected:false,pending:false};
 let codexApprovalRequests=0;
 const hiddifyAdminUrl='https://45.32.35.195/panel-path/12345678-1234-1234-1234-123456789abc/';
+const certificatePath='/etc/letsencrypt/live/panel.example.com/fullchain.pem';
+const privateKeyPath='/etc/letsencrypt/live/panel.example.com/privkey.pem';
+const clipboardWrites=[];
 const context = vm.createContext({
   console,
   URL,
   document,
   window:{matchMedia:()=>({matches:false}),scrollTo(){},confirm:()=>true},
   sessionStorage:{getItem:()=>null,setItem(){},removeItem(){}},
-  navigator:{clipboard:{writeText:async()=>{}}},
+  navigator:{clipboard:{writeText:async value=>{clipboardWrites.push(value);}}},
   setInterval(){},
   FormData:FakeFormData,
   clearTimeout(){},
@@ -268,7 +275,8 @@ const context = vm.createContext({
         username:'nd_aabbccddeeff',password:'a'.repeat(48),port:2095,
         ...(suiStatus.access_mode==='https'?{
           direct_url:'https://panel.example.com:2095/deadbeefdeadbeefdeadbeef/',
-          certificate_identity:'panel.example.com',access_mode:'https'
+          certificate_identity:'panel.example.com',access_mode:'https',
+          certificate_paths:{certificate:certificatePath,private_key:privateKeyPath}
         }:{
           local_url:'http://127.0.0.1:2095/deadbeefdeadbeefdeadbeef/',
           ssh_tunnel:'ssh -N -p 22 -L 2095:127.0.0.1:2095 root@45.32.35.195',
@@ -441,9 +449,9 @@ function fingerprintFor(label) {
   await evaluate('loadAll(true)');
   assert(made.get('.tag.alpha').textContent.includes('版本不一致'));
   assert(made.get('.tag.alpha').textContent.includes('0.3.8'));
-  runtimeVersion='0.3.52';
+  runtimeVersion='0.3.53';
   await evaluate('loadAll(true)');
-  assert(made.get('.tag.alpha').textContent==='ALPHA v0.3.52');
+  assert(made.get('.tag.alpha').textContent==='ALPHA v0.3.53');
   returnedJobs=null;
   evaluate("state.token=''");
 
@@ -669,6 +677,8 @@ function fingerprintFor(label) {
   assert(modal.innerHTML.includes('id="sui-password" type="password"'));
   assert(modal.innerHTML.includes('SSH 隧道命令'));
   assert(modal.innerHTML.includes('data-action="sui-upgrade"'), 'Existing S-UI must offer a HTTPS-only upgrade');
+  assert(modal.innerHTML.includes('暂无可复制的已核验证书路径'));
+  assert(!modal.innerHTML.includes('data-action="copy-sui-cert-path"'));
   assert(suiUpdateTarget.innerHTML.includes('v1.6.9 可用'), 'Opening S-UI checks for a newer release');
   assert(suiUpdateTarget.innerHTML.includes('data-action="sui-update-plan"'));
   assert.equal(suiReadRequests,1);
@@ -681,6 +691,14 @@ function fingerprintFor(label) {
     'S-UI must preserve the current NetDeploy page when opening its management link');
   assert(!modal.innerHTML.includes('SSH 隧道命令'));
   assert.equal(suiReadRequests,2);
+  for(const action of ['copy-sui-cert-path','copy-sui-key-path']){
+    assert(modal.innerHTML.includes('data-action="'+action+'"'));
+    const button=makeElement();
+    button.dataset.action=action;
+    button.closest=()=>button;
+    await domHandlers.get('click')({target:button});
+  }
+  assert.deepEqual(clipboardWrites.slice(-2),[certificatePath,privateKeyPath]);
   suiStatus={installed:false,service:'absent',managed:false,access_mode:'unavailable'};
 
 

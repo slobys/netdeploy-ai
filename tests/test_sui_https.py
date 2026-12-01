@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from app import main
 from app.catalog import build_plan
 from app.sui_https import https_steps
-from app.s_ui import ACCESS, STATUS, parse_access, parse_status
+from app.s_ui import ACCESS, STATUS, access_script, parse_access, parse_status
 from app.store import Store
 
 AUTH = {"X-Admin-Token": "test-only-" + "a" * 32}
@@ -218,11 +218,35 @@ def test_status_and_access_only_claim_verified_https_with_matching_identity():
     host = {"hostname": "8.8.8.8", "port": 22, "username": "root"}
     access = parse_access(RECORD + "SUI_ACCESS_MODE=https\nSUI_TLS_IDENTITY=panel.example.com\n", host)
     assert access["direct_url"] == "https://panel.example.com:2095/" + "f"*24 + "/"
+    assert access["certificate_paths"] == {
+        "certificate": "/etc/letsencrypt/live/panel.example.com/fullchain.pem",
+        "private_key": "/etc/letsencrypt/live/panel.example.com/privkey.pem",
+    }
     assert "local_url" not in access
     assert "ssh_tunnel" not in access
     for bad in ["localhost", "10.0.0.1", "evil;id", ""]:
         with pytest.raises(ValueError):
             parse_access(RECORD + "SUI_ACCESS_MODE=https\nSUI_TLS_IDENTITY=" + bad + "\n", host)
+
+
+@pytest.mark.parametrize(("host", "name", "root", "check"), (
+    ({"hostname": "8.8.8.8", "tls_domain": "panel.example.com"}, "panel.example.com", "/etc/letsencrypt", "checkhost"),
+    ({"hostname": "2606:4700:4700::1111"}, "2606:4700:4700::1111", "/etc/netdeploy/letsencrypt", "checkip"),
+))
+def test_local_sui_only_shows_certificate_paths_for_the_verified_identity(host, name, root, check):
+    host = {**host, "port": 22, "username": "root"}
+    script = access_script(host)
+    folder = f"{root}/live/{name}"
+    assert f"cert='{folder}/fullchain.pem'" in script
+    assert f"key='{folder}/privkey.pem'" in script
+    assert f"-{check} '{name}'" in script
+    assert "test -s" in script
+    local = RECORD + "SUI_ACCESS_MODE=local\n"
+    assert "certificate_paths" not in parse_access(local, host)
+    assert "certificate_paths" not in parse_access(local + "SUI_CERT_IDENTITY=other.example.com\n", host)
+    assert parse_access(local + f"SUI_CERT_IDENTITY={name}\n", host)["certificate_paths"] == {
+        "certificate": f"{folder}/fullchain.pem", "private_key": f"{folder}/privkey.pem",
+    }
 
 
 @pytest.fixture
